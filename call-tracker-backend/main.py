@@ -328,32 +328,3 @@ def stats(db: Session = Depends(get_db),admin: models.User = Depends(require_adm
         for r in rows
     ]
 
-import os
-@app.post("/setup/create-first-admin")
-def setup_first_admin(
-    name: str = Form(...),
-    email: str = Form(...),
-    password: str = Form(...),
-    setup_key: str = Form(...),
-    db: Session = Depends(get_db),
-):
-    # Simple guard so randoms can't call this.
-    if setup_key != "jamsheed-setup-2026":
-        raise HTTPException(status_code=403, detail="Invalid setup key")
-
-    # Only allow if no admin exists yet.
-    existing_admin = db.query(models.User).filter(models.User.role == "admin").first()
-    if existing_admin:
-        raise HTTPException(status_code=400, detail="An admin already exists")
-
-    from auth import hash_password
-    admin = models.User(
-        name=name,
-        email=email.lower(),
-        password_hash=hash_password(password),
-        role="admin",
-        is_active=True,
-    )
-    db.add(admin)
-    db.commit()
-    return {"status": "admin created", "email": email.lower()}
