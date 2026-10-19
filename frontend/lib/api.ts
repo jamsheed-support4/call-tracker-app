@@ -79,6 +79,7 @@ export type Agent = {
   email: string;
   role: string;
   is_active: boolean;
+  call_count: number;
 };
 
 export async function getAgents(): Promise<Agent[]> {
@@ -99,4 +100,32 @@ export async function createAgent(name: string, email: string, password: string)
     throw new Error(data.detail || "Failed to create agent");
   }
   return res.json();
+}
+
+// password blank/omitted = keep current; is_active omitted = keep current
+export async function updateAgent(
+  id: string,
+  data: { name: string; email: string; password?: string; is_active?: boolean }
+): Promise<Agent> {
+  const res = await fetch(`${BASE}/admin/agents/${id}`, {
+    method: "PUT",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || "Failed to update agent");
+  }
+  return res.json();
+}
+
+export async function deleteAgent(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/admin/agents/${id}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || "Failed to delete agent");
+  }
 }
