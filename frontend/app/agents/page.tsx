@@ -284,13 +284,22 @@ export default function AgentsPage() {
                         >
                           {a.is_active ? "Disable" : "Enable"}
                         </button>
-                        <button
-                          onClick={() => handleDelete(a)}
-                          disabled={busyId === a.id}
-                          className="rounded-lg px-2.5 py-1 text-xs font-medium text-red-600 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
-                        >
-                          Delete
-                        </button>
+                        {a.call_count === 0 ? (
+                          <button
+                            onClick={() => handleDelete(a)}
+                            disabled={busyId === a.id}
+                            className="rounded-lg px-2.5 py-1 text-xs font-medium text-red-600 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            Delete
+                          </button>
+                        ) : (
+                          <span
+                            title="Disable instead — this agent has calls"
+                            className="px-2.5 py-1 text-xs text-slate-400"
+                          >
+                            Has calls
+                          </span>
+                        )}
                       </div>
                     </td>
                   </tr>
