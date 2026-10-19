@@ -14,7 +14,8 @@ from fastapi.security import OAuth2PasswordRequestForm
 from auth import verify_password, create_token, get_current_user, require_admin,hash_password
 import os
 from fastapi import UploadFile, File, Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+import storage
 
 
 Base.metadata.create_all(bind=engine)  # safety: ensure tables exist
@@ -244,13 +245,11 @@ def upload_recording(
     if not call:
         raise HTTPException(status_code=404, detail="Call not found")
 
-    # Save the audio file to the local folder, named by call id.
+    # Save the audio file to cloud storage (Supabase), named by call id.
     ext = os.path.splitext(file.filename or "")[1] or ".m4a"
     stored_name = f"{call.id}{ext}"
-    stored_path = os.path.join(RECORDINGS_DIR, stored_name)
-    with open(stored_path, "wb") as f:
-        contents = file.file.read()
-        f.write(contents)
+    contents = file.file.read()
+    storage.upload_file(stored_name, contents, file.content_type or "audio/mp4")
 
     # Record it in the DB (or update if it already exists).
     existing = db.query(models.Recording).filter(models.Recording.call_id == call.id).first()
@@ -279,10 +278,11 @@ def get_recording(
     rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="No recording")
-    path = os.path.join(RECORDINGS_DIR, rec.storage_key)
-    if not os.path.exists(path):
+    try:
+        data = storage.download_file(rec.storage_key)
+    except Exception:
         raise HTTPException(status_code=404, detail="File missing")
-    return FileResponse(path, media_type=rec.mime_type or "audio/mp4")
+    return Response(content=data, media_type=rec.mime_type or "audio/mp4")
 
 
 # ---------- what the admin dashboard will call ----------
