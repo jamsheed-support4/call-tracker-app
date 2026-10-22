@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { getRecordingBlob, clearToken, type Call } from "@/lib/api";
+import { getRecordingBlob, isUnauthorized, type Call } from "@/lib/api";
 
 // The <audio> currently playing across every row, so starting one pauses the other.
 let nowPlaying: HTMLAudioElement | null = null;
@@ -19,7 +18,6 @@ export default function RecordingCell({ call }: { call: Call }) {
 // Nothing is fetched until Play or Download is clicked; the blob is then kept for
 // replays and downloads, and its object URL is revoked on end, reload and unmount.
 function RecordingPlayer({ call }: { call: Call }) {
-  const router = useRouter();
   const audioRef = useRef<HTMLAudioElement>(null);
   const blobRef = useRef<Blob | null>(null);
   const urlRef = useRef<string | null>(null); // object URL currently on the <audio>
@@ -71,12 +69,7 @@ function RecordingPlayer({ call }: { call: Call }) {
       return blob;
     } catch (e) {
       if (!alive.current) return null;
-      if (e instanceof Error && e.message === "unauthorized") {
-        clearToken();
-        router.push("/login");
-      } else {
-        setError("Couldn't load recording");
-      }
+      if (!isUnauthorized(e)) setError("Couldn't load recording"); // 401 → already redirecting
       return null;
     } finally {
       if (alive.current) setFetching(null);

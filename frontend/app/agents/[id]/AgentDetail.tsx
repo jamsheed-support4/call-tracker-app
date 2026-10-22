@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { getCalls, getStats, getAgents, clearToken, getToken, type Call, type Stat, type Agent } from "@/lib/api";
+import { getCalls, getStats, getAgents, ensureSession, isUnauthorized, type Call, type Stat, type Agent } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
 
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
@@ -29,12 +29,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const handleError = (e: Error, show: (msg: string) => void) => {
-    if (e.message === "unauthorized") {
-      clearToken();
-      router.push("/login");
-    } else {
-      show(e.message);
-    }
+    if (!isUnauthorized(e)) show(e.message); // 401 → the API layer is already redirecting
   };
 
   // Every filter change goes back to page 1 (batched with the filter update → one fetch).
@@ -70,10 +65,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
   // Agent header + all-time stats. There's no single-agent endpoint, so pick this
   // agent out of the existing admin lists.
   useEffect(() => {
-    if (!getToken()) {
-      router.push("/login");
-      return;
-    }
+    if (!ensureSession()) return; // no token / already expired → redirected to login
     setAgentLoading(true);
     Promise.all([getAgents(), getStats()])
       .then(([agents, stats]) => {
@@ -86,7 +78,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
 
   // This agent's calls, with the same filters/pagination as the main dashboard.
   useEffect(() => {
-    if (!getToken()) return; // the effect above redirects
+    if (!ensureSession()) return;
     let cancelled = false; // ignore responses for filters the user has already moved past
     setLoading(true);
     setError(null);

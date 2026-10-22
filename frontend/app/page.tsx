@@ -2,7 +2,7 @@
 import { useRouter } from "next/navigation";
 
 import { useEffect, useState } from "react";
-import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken, getToken, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
+import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken, ensureSession, isUnauthorized, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
@@ -61,12 +61,7 @@ export default function Dashboard() {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (e) {
-      if (e instanceof Error && e.message === "unauthorized") {
-        clearToken();
-        router.push("/login");
-      } else {
-        setExportMsg("Export failed. Please try again.");
-      }
+      if (!isUnauthorized(e)) setExportMsg("Export failed. Please try again."); // 401 → already redirecting
     } finally {
       setExporting(false);
     }
@@ -117,7 +112,7 @@ export default function Dashboard() {
 
   // Load the agent list once for the filter dropdown.
   useEffect(() => {
-    if (!getToken()) return;
+    if (!ensureSession()) return;
     getAgents()
       .then(setAgents)
       .catch(() => {}); // the calls effect below already handles auth errors
@@ -125,17 +120,14 @@ export default function Dashboard() {
 
   // Dashboard-wide summary + 14-day trend; independent of the table filters, so load once.
   useEffect(() => {
-    if (!getToken()) return;
+    if (!ensureSession()) return;
     getStatsSummary()
       .then(setSummary)
       .catch(() => {}); // tiles fall back to "—"; the calls effect handles auth errors
   }, []);
 
   useEffect(() => {
-    if (!getToken()) {
-      router.push("/login");
-      return;
-    }
+    if (!ensureSession()) return; // no token / already expired → redirected to login
     let cancelled = false; // ignore responses for filters the user has already moved past
     setLoading(true);
     setError(null);
@@ -161,12 +153,7 @@ export default function Dashboard() {
       })
       .catch((e) => {
         if (cancelled) return;
-        if (e.message === "unauthorized") {
-          clearToken();
-          router.push("/login");
-        } else {
-          setError(e.message);
-        }
+        if (!isUnauthorized(e)) setError(e.message); // 401 → already redirecting
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

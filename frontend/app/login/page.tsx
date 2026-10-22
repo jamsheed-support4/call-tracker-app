@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { login } from "@/lib/api";
+import { login, wasSessionExpired } from "@/lib/api";
+
+const noSubscribe = () => () => {}; // the flag only changes across page loads
 
 export default function LoginPage() {
   const router = useRouter();
@@ -10,11 +12,17 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  // Sent here because the session ran out? (false while prerendering — no sessionStorage).
+  // A manual sign-out never sets the flag, so it shows nothing then.
+  const sessionExpired = useSyncExternalStore(noSubscribe, wasSessionExpired, () => false);
+  const expired = sessionExpired && !dismissed;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
+    setDismissed(true);
     try {
       const user = await login(email, password);
       if (user.role !== "admin") {
@@ -39,6 +47,15 @@ export default function LoginPage() {
           Call Tracker
         </h1>
         <p className="mt-1 text-sm text-slate-500">Sign in to continue</p>
+
+        {expired && (
+          <p
+            role="status"
+            className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-200"
+          >
+            Your session expired, please log in again.
+          </p>
+        )}
 
         <label className="mt-6 block text-sm font-medium text-slate-700">
           Email

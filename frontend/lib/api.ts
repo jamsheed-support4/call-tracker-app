@@ -34,6 +34,81 @@ function authHeaders(): HeadersInit {
   return t ? { Authorization: `Bearer ${t}` } : {};
 }
 
+// --- session handling: every authenticated call goes through apiFetch below ---
+const UNAUTHORIZED = "unauthorized";
+const EXPIRED_FLAG = "session_expired";
+
+// Thrown once the session is gone; the redirect to /login is already under way,
+// so callers should just stop (not show an error).
+export function isUnauthorized(e: unknown): boolean {
+  return e instanceof Error && e.message === UNAUTHORIZED;
+}
+
+// Reads only the JWT's `exp` (no signature check — the backend does that).
+// An undecodable token counts as not expired and is left for the server to reject.
+function tokenExpired(token: string): boolean {
+  try {
+    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { exp } = JSON.parse(atob(b64));
+    return typeof exp === "number" && exp * 1000 <= Date.now();
+  } catch {
+    return false;
+  }
+}
+
+let redirecting = false; // several calls can fail at once; redirect only once
+
+// Drop the token and go to the login page. `expired` makes it show a notice there.
+function endSession(expired: boolean) {
+  clearToken();
+  if (typeof window === "undefined" || redirecting) return;
+  redirecting = true;
+  if (expired) {
+    try {
+      sessionStorage.setItem(EXPIRED_FLAG, "1");
+    } catch {}
+  }
+  window.location.replace("/login");
+}
+
+// Call before loading a protected page: false (and redirecting) when there's no
+// token or it has already expired, so no doomed requests get sent.
+export function ensureSession(): boolean {
+  const t = getToken();
+  if (!t) {
+    endSession(false);
+    return false;
+  }
+  if (tokenExpired(t)) {
+    endSession(true);
+    return false;
+  }
+  return true;
+}
+
+// True if the login page was reached because the session expired (cleared on login).
+export function wasSessionExpired(): boolean {
+  try {
+    return sessionStorage.getItem(EXPIRED_FLAG) === "1";
+  } catch {
+    return false;
+  }
+}
+
+// fetch with the auth header; an expired token or a 401 ends the session.
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  if (!ensureSession()) throw new Error(UNAUTHORIZED);
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: { ...authHeaders(), ...init.headers },
+  });
+  if (res.status === 401) {
+    endSession(true);
+    throw new Error(UNAUTHORIZED);
+  }
+  return res;
+}
+
 export async function login(email: string, password: string) {
   // the login endpoint expects form fields, not JSON
   const body = new URLSearchParams();
@@ -43,6 +118,9 @@ export async function login(email: string, password: string) {
   if (!res.ok) throw new Error("Incorrect email or password");
   const data = await res.json();
   saveToken(data.access_token);
+  try {
+    sessionStorage.removeItem(EXPIRED_FLAG); // a later manual sign-out shouldn't say "expired"
+  } catch {}
   return data.user;
 }
 
@@ -73,8 +151,7 @@ export async function getCalls(params: {
   if (params.offset) q.set("offset", String(params.offset));
   if (params.sort_by) q.set("sort_by", params.sort_by);
   if (params.sort_dir) q.set("sort_dir", params.sort_dir);
-  const res = await fetch(`${BASE}/admin/calls?${q.toString()}`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/calls?${q.toString()}`);
   if (!res.ok) throw new Error("Failed to load calls");
   return res.json();
 }
@@ -93,16 +170,14 @@ export async function exportCalls(params: {
   if (params.search) q.set("search", params.search);
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
-  const res = await fetch(`${BASE}/admin/calls/export?${q.toString()}`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/calls/export?${q.toString()}`);
   if (!res.ok) throw new Error("Export failed");
   if (res.status === 204) return null;
   return res.blob();
 }
 
 export async function getStats(): Promise<Stat[]> {
-  const res = await fetch(`${BASE}/admin/stats`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/stats`);
   if (!res.ok) throw new Error("Failed to load stats");
   return res.json();
 }
@@ -117,8 +192,7 @@ export type StatsSummary = {
 };
 
 export async function getStatsSummary(): Promise<StatsSummary> {
-  const res = await fetch(`${BASE}/admin/stats/summary`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/stats/summary`);
   if (!res.ok) throw new Error("Failed to load stats summary");
   return res.json();
 }
@@ -126,8 +200,7 @@ export async function getStatsSummary(): Promise<StatsSummary> {
 // A call's recording (.m4a) as a blob. The caller owns any object URL made from it
 // and must revoke it when done.
 export async function getRecordingBlob(callId: string): Promise<Blob> {
-  const res = await fetch(`${BASE}/admin/calls/${callId}/recording`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/calls/${callId}/recording`);
   if (!res.ok) throw new Error("Recording not available");
   return res.blob();
 }
@@ -142,16 +215,15 @@ export type Agent = {
 };
 
 export async function getAgents(): Promise<Agent[]> {
-  const res = await fetch(`${BASE}/admin/agents`, { headers: authHeaders() });
-  if (res.status === 401) throw new Error("unauthorized");
+  const res = await apiFetch(`/admin/agents`);
   if (!res.ok) throw new Error("Failed to load agents");
   return res.json();
 }
 
 export async function createAgent(name: string, email: string, password: string): Promise<Agent> {
-  const res = await fetch(`${BASE}/admin/agents`, {
+  const res = await apiFetch(`/admin/agents`, {
     method: "POST",
-    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, email, password }),
   });
   if (!res.ok) {
@@ -166,9 +238,9 @@ export async function updateAgent(
   id: string,
   data: { name: string; email: string; password?: string; is_active?: boolean }
 ): Promise<Agent> {
-  const res = await fetch(`${BASE}/admin/agents/${id}`, {
+  const res = await apiFetch(`/admin/agents/${id}`, {
     method: "PUT",
-    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
   if (!res.ok) {
@@ -179,10 +251,7 @@ export async function updateAgent(
 }
 
 export async function deleteAgent(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/admin/agents/${id}`, {
-    method: "DELETE",
-    headers: authHeaders(),
-  });
+  const res = await apiFetch(`/admin/agents/${id}`, { method: "DELETE" });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.detail || "Failed to delete agent");

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { getAgents, createAgent, updateAgent, deleteAgent, getToken, type Agent } from "@/lib/api";
+import { getAgents, createAgent, updateAgent, deleteAgent, ensureSession, isUnauthorized, type Agent } from "@/lib/api";
 
 export default function AgentsPage() {
   const router = useRouter();
@@ -34,17 +34,12 @@ export default function AgentsPage() {
   function load() {
     getAgents()
       .then(setAgents)
-      .catch((e) => {
-        if (e.message === "unauthorized") router.push("/login");
-      })
+      .catch(() => {}) // a 401 is handled (redirect to login) inside the API layer
       .finally(() => setLoading(false));
   }
 
   useEffect(() => {
-    if (!getToken()) {
-      router.push("/login");
-      return;
-    }
+    if (!ensureSession()) return; // no token / already expired → redirected to login
     load();
   }, []);
 
@@ -61,7 +56,7 @@ export default function AgentsPage() {
       setPassword("");
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) setError(err instanceof Error ? err.message : "Failed");
     } finally {
       setSaving(false);
     }
@@ -92,7 +87,7 @@ export default function AgentsPage() {
       setEditing(null);
       load();
     } catch (err) {
-      setEditError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) setEditError(err instanceof Error ? err.message : "Failed");
     } finally {
       setEditSaving(false);
     }
@@ -107,7 +102,7 @@ export default function AgentsPage() {
       setListSuccess(`Agent "${a.name}" ${a.is_active ? "disabled" : "enabled"}`);
       load();
     } catch (err) {
-      setListError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) setListError(err instanceof Error ? err.message : "Failed");
     } finally {
       setBusyId(null);
     }
@@ -125,7 +120,7 @@ export default function AgentsPage() {
       load();
     } catch (err) {
       // e.g. "Cannot delete: this agent has N calls. Disable them instead."
-      setListError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) setListError(err instanceof Error ? err.message : "Failed");
     } finally {
       setBusyId(null);
     }
