@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { getAgents, createAgent, updateAgent, deleteAgent, getToken, type Agent } from "@/lib/api";
 
 export default function AgentsPage() {
@@ -270,6 +271,12 @@ export default function AgentsPage() {
                     <td className="px-5 py-3 text-slate-600">{a.call_count}</td>
                     <td className="px-5 py-3">
                       <div className="flex justify-end gap-2">
+                        <Link
+                          href={`/agents/${a.id}`}
+                          className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                        >
+                          View
+                        </Link>
                         <button
                           onClick={() => startEdit(a)}
                           disabled={busyId === a.id}
