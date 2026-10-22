@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken, ensureSession, isUnauthorized, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
+import ChangePasswordButton from "@/app/_components/ChangePasswordButton";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | "month" | null;
@@ -183,6 +184,8 @@ export default function Dashboard() {
 >
   Sign out
 </button>
+
+<ChangePasswordButton />
 
 <button
   onClick={() => router.push("/agents")}

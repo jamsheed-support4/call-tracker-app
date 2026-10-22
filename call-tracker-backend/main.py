@@ -279,6 +279,38 @@ def delete_agent(
     return {"deleted": str(agent_id)}
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str
+
+
+MIN_PASSWORD_LENGTH = 8
+
+
+@app.post("/admin/change-password")
+def change_password(
+    data: ChangePasswordIn,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    # Changes the logged-in admin's own password (identity comes from the token).
+    # Wrong current password is a 400, not a 401: a 401 means "session gone" to the
+    # dashboard and would log the admin out. Existing tokens stay valid.
+    if not verify_password(data.current_password, admin.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if len(data.new_password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"New password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
+    if data.new_password == data.current_password:
+        raise HTTPException(status_code=400, detail="New password must be different from the current password")
+
+    admin.password_hash = hash_password(data.new_password)
+    db.commit()
+    return {"ok": True}
+
+
 # ---------- the endpoint the phone app calls ----------
 
 @app.post("/calls/batch")

@@ -250,6 +250,19 @@ export async function updateAgent(
   return res.json();
 }
 
+// Changes the logged-in admin's own password; throws with the server's message on failure.
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  const res = await apiFetch(`/admin/change-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Failed to change password");
+  }
+}
+
 export async function deleteAgent(id: string): Promise<void> {
   const res = await apiFetch(`/admin/agents/${id}`, { method: "DELETE" });
   if (!res.ok) {
