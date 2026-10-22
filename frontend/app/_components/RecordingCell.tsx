@@ -27,6 +27,8 @@ function RecordingPlayer({ call }: { call: Call }) {
   const [fetching, setFetching] = useState<"play" | "download" | null>(null);
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [loaded, setLoaded] = useState(false); // a source is on the <audio> (shows the seek bar)
   const [error, setError] = useState<string | null>(null);
 
   // Point the player at a new object URL (or none), revoking the previous one.
@@ -34,6 +36,9 @@ function RecordingPlayer({ call }: { call: Call }) {
     const audio = audioRef.current;
     if (urlRef.current) URL.revokeObjectURL(urlRef.current);
     urlRef.current = url;
+    setLoaded(url !== null);
+    setElapsed(0);
+    setDuration(0);
     if (!audio) return;
     if (url) audio.src = url;
     else audio.removeAttribute("src");
@@ -130,9 +135,13 @@ function RecordingPlayer({ call }: { call: Call }) {
           setPlaying(false);
         }}
         onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
+        onDurationChange={(e) => {
+          // Fall back to the logged call length if the file doesn't report one.
+          const d = e.currentTarget.duration;
+          setDuration(Number.isFinite(d) && d > 0 ? d : call.duration_sec);
+        }}
         onEnded={() => {
           setPlaying(false);
-          setElapsed(0);
           setSource(null); // the cached blob makes a replay instant
         }}
         onError={() => {
@@ -151,6 +160,21 @@ function RecordingPlayer({ call }: { call: Call }) {
       >
         {fetching === "play" ? "Loading…" : playing ? "❚❚ Pause" : "▶ Play"}
       </button>
+      {loaded && (
+        <>
+          <SeekBar
+            value={Math.min(elapsed, duration)}
+            max={duration}
+            onSeek={(t) => {
+              if (audioRef.current) audioRef.current.currentTime = t;
+              setElapsed(t);
+            }}
+          />
+          <span className="whitespace-nowrap text-xs tabular-nums text-slate-400">
+            {formatClock(elapsed)} / {formatClock(duration)}
+          </span>
+        </>
+      )}
       <button
         onClick={download}
         disabled={fetching !== null}
@@ -160,12 +184,32 @@ function RecordingPlayer({ call }: { call: Call }) {
       >
         {fetching === "download" ? "…" : "↓"}
       </button>
-      {error ? (
-        <span className="text-xs text-red-500">{error}</span>
-      ) : (playing || elapsed > 0) && (
-        <span className="text-xs tabular-nums text-slate-400">{formatClock(elapsed)}</span>
-      )}
+      {error && <span className="text-xs text-red-500">{error}</span>}
     </div>
+  );
+}
+
+// Thin slate track that fills as it plays; click or drag anywhere to seek.
+function SeekBar({ value, max, onSeek }: { value: number; max: number; onSeek: (t: number) => void }) {
+  const pct = max > 0 ? (value / max) * 100 : 0;
+  return (
+    <input
+      type="range"
+      min={0}
+      max={max || 0}
+      step={0.1}
+      value={value}
+      disabled={max <= 0} // until the file reports its length
+      onChange={(e) => onSeek(Number(e.target.value))}
+      aria-label="Seek recording"
+      aria-valuetext={`${formatClock(value)} of ${formatClock(max)}`}
+      // Filled part is a gradient on the track itself (slate-900 over slate-200).
+      style={{ background: `linear-gradient(to right, #0f172a ${pct}%, #e2e8f0 ${pct}%)` }}
+      className="h-1 w-32 cursor-pointer appearance-none rounded-full disabled:cursor-default disabled:opacity-50
+        [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-slate-900
+        [&::-moz-range-track]:bg-transparent
+        [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-slate-900"
+    />
   );
 }
 
