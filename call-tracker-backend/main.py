@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import FastAPI, Depends, HTTPException, Query
@@ -388,28 +388,66 @@ def get_recording(
 
 # ---------- what the admin dashboard will call ----------
 
-@app.get("/admin/calls", response_model=list[CallOut])
+class CallPage(BaseModel):
+    items: list[CallOut]
+    total: int  # all calls matching the filters, ignoring limit/offset
+
+
+# Dates without an explicit offset are taken as India time (IST has no DST).
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+@app.get("/admin/calls", response_model=CallPage)
 def list_calls(
     user_id: Optional[str] = None,
     direction: Optional[str] = None,
-    limit: int = Query(default=50, le=500),
-    offset: int = 0,
+    search: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    # joinedload pulls each call's user in the same query (no N+1 for agent_name).
-    q = db.query(models.Call).options(joinedload(models.Call.user))
+    q = db.query(models.Call)
     if user_id:
         q = q.filter(models.Call.user_id == user_id)
     if direction:
         q = q.filter(models.Call.direction == direction)
-    q = q.order_by(models.Call.started_at.desc()).limit(limit).offset(offset)
-    return [
+    if search and search.strip():
+        # Escape LIKE wildcards so "%" or "_" in the search box match literally.
+        term = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{term}%"
+        q = q.filter(or_(
+            models.Call.phone_number.ilike(pattern, escape="\\"),
+            models.Call.contact_name.ilike(pattern, escape="\\"),
+        ))
+    if start_date:
+        if start_date.tzinfo is None:
+            start_date = start_date.replace(tzinfo=IST)
+        q = q.filter(models.Call.started_at >= start_date)
+    if end_date:
+        if end_date.tzinfo is None:
+            end_date = end_date.replace(tzinfo=IST)
+        q = q.filter(models.Call.started_at <= end_date)
+
+    total = q.order_by(None).count()
+
+    # joinedload pulls each call's user in the same query (no N+1 for agent_name).
+    rows = (
+        q.options(joinedload(models.Call.user))
+        .order_by(models.Call.started_at.desc(), models.Call.id)
+        .limit(limit)
+        .offset(offset)
+        .all()
+    )
+    items = [
         CallOut.model_validate(c).model_copy(
             update={"agent_name": c.user.name if c.user else None}
         )
-        for c in q.all()
+        for c in rows
     ]
+    return CallPage(items=items, total=total)
 
 
 @app.get("/admin/stats")

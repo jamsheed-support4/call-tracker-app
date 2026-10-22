@@ -46,11 +46,29 @@ export async function login(email: string, password: string) {
   return data.user;
 }
 
-export async function getCalls(params: { direction?: string; user_id?: string; limit?: number }): Promise<Call[]> {
+// One page of calls plus the total matching the same filters (for page numbers).
+export type CallPage = {
+  items: Call[];
+  total: number;
+};
+
+export async function getCalls(params: {
+  direction?: string;
+  user_id?: string;
+  search?: string;
+  start_date?: string; // ISO datetime with offset, inclusive
+  end_date?: string; // ISO datetime with offset, inclusive
+  limit?: number;
+  offset?: number;
+}): Promise<CallPage> {
   const q = new URLSearchParams();
   if (params.direction) q.set("direction", params.direction);
   if (params.user_id) q.set("user_id", params.user_id);
+  if (params.search) q.set("search", params.search);
+  if (params.start_date) q.set("start_date", params.start_date);
+  if (params.end_date) q.set("end_date", params.end_date);
   if (params.limit) q.set("limit", String(params.limit));
+  if (params.offset) q.set("offset", String(params.offset));
   const res = await fetch(`${BASE}/admin/calls?${q.toString()}`, { headers: authHeaders() });
   if (res.status === 401) throw new Error("unauthorized");
   if (!res.ok) throw new Error("Failed to load calls");
