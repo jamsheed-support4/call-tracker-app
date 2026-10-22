@@ -75,6 +75,27 @@ export async function getCalls(params: {
   return res.json();
 }
 
+// Every call matching the filters as a CSV blob, or null when nothing matches (204).
+export async function exportCalls(params: {
+  direction?: string;
+  user_id?: string;
+  search?: string;
+  start_date?: string;
+  end_date?: string;
+}): Promise<Blob | null> {
+  const q = new URLSearchParams();
+  if (params.direction) q.set("direction", params.direction);
+  if (params.user_id) q.set("user_id", params.user_id);
+  if (params.search) q.set("search", params.search);
+  if (params.start_date) q.set("start_date", params.start_date);
+  if (params.end_date) q.set("end_date", params.end_date);
+  const res = await fetch(`${BASE}/admin/calls/export?${q.toString()}`, { headers: authHeaders() });
+  if (res.status === 401) throw new Error("unauthorized");
+  if (!res.ok) throw new Error("Export failed");
+  if (res.status === 204) return null;
+  return res.blob();
+}
+
 export async function getStats(): Promise<Stat[]> {
   const res = await fetch(`${BASE}/admin/stats`, { headers: authHeaders() });
   if (res.status === 401) throw new Error("unauthorized");

@@ -2,7 +2,7 @@
 import { useRouter } from "next/navigation";
 
 import { useEffect, useState } from "react";
-import { getCalls, getStats, getStatsSummary, getAgents, clearToken, getToken, fetchRecording, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
+import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken, getToken, fetchRecording, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | null;
@@ -23,13 +23,55 @@ export default function Dashboard() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
 
     const router = useRouter();
+
+  // The same filter values the table query below sends, for the CSV export.
+  const filterParams = {
+    direction: direction === "all" ? undefined : direction,
+    user_id: agentId === "all" ? undefined : agentId,
+    search: search || undefined,
+    start_date: fromDate ? `${fromDate}T00:00:00+05:30` : undefined,
+    end_date: toDate ? `${toDate}T23:59:59.999+05:30` : undefined,
+  };
+
+  // Fetch with the auth header (a plain link can't send it), then save the blob.
+  const handleExport = async () => {
+    setExporting(true);
+    setExportMsg(null);
+    try {
+      const blob = await exportCalls(filterParams);
+      if (!blob) {
+        setExportMsg("No calls match the current filters — nothing to export.");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `calls_${istToday()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      if (e instanceof Error && e.message === "unauthorized") {
+        clearToken();
+        router.push("/login");
+      } else {
+        setExportMsg("Export failed. Please try again.");
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Every filter change goes back to page 1 (batched with the filter update → one fetch).
   const changeFilter = (apply: () => void) => {
     apply();
     setPage(1);
+    setExportMsg(null);
   };
 
   // Only query ~300ms after the user stops typing.
@@ -260,8 +302,18 @@ export default function Dashboard() {
                 ✕ Clear dates
               </button>
             )}
+            <button
+              onClick={handleExport}
+              disabled={exporting}
+              className="rounded-full bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {exporting ? "Exporting…" : "Export CSV"}
+            </button>
           </div>
         </div>
+        {exportMsg && (
+          <div className="mb-4 text-right text-sm text-slate-500">{exportMsg}</div>
+        )}
 
         {/* Table */}
         <div className="overflow-hidden rounded-xl bg-white ring-1 ring-slate-200">

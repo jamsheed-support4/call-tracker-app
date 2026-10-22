@@ -1,3 +1,5 @@
+import csv
+import io
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -8,14 +10,14 @@ from sqlalchemy import func, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload
 
-from database import get_db, engine, Base
+from database import get_db, engine, Base, SessionLocal
 from fastapi.middleware.cors import CORSMiddleware
 import models
 from fastapi.security import OAuth2PasswordRequestForm
 from auth import verify_password, create_token, get_current_user, require_admin,hash_password
 import os
 from fastapi import UploadFile, File, Form
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 import storage
 
 
@@ -397,19 +399,15 @@ class CallPage(BaseModel):
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-@app.get("/admin/calls", response_model=CallPage)
-def list_calls(
+# The /admin/calls WHERE clause, shared with the CSV export so both always match.
+def filter_calls(
+    q,
     user_id: Optional[str] = None,
     direction: Optional[str] = None,
     search: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
-    limit: int = Query(default=50, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
-    admin: models.User = Depends(require_admin),
 ):
-    q = db.query(models.Call)
     if user_id:
         q = q.filter(models.Call.user_id == user_id)
     if direction:
@@ -430,6 +428,22 @@ def list_calls(
         if end_date.tzinfo is None:
             end_date = end_date.replace(tzinfo=IST)
         q = q.filter(models.Call.started_at <= end_date)
+    return q
+
+
+@app.get("/admin/calls", response_model=CallPage)
+def list_calls(
+    user_id: Optional[str] = None,
+    direction: Optional[str] = None,
+    search: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    q = filter_calls(db.query(models.Call), user_id, direction, search, start_date, end_date)
 
     total = q.order_by(None).count()
 
@@ -448,6 +462,77 @@ def list_calls(
         for c in rows
     ]
     return CallPage(items=items, total=total)
+
+
+EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording"]
+EXPORT_CHUNK = 500  # rows fetched from the DB (and written out) at a time
+
+
+def csv_safe(value: str) -> str:
+    # Stop Excel from running a cell as a formula (CSV injection).
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
+def export_row(call: models.Call, agent_name: Optional[str]) -> list[str]:
+    started = call.started_at.astimezone(IST).strftime("%Y-%m-%d %H:%M") if call.started_at else ""
+    name = call.contact_name or "Unknown"
+    contact = f"{name} ({call.phone_number})" if call.phone_number else name
+    sec = max(call.duration_sec or 0, 0)
+    return [
+        started,
+        csv_safe(agent_name or ""),
+        csv_safe(contact),
+        call.direction or "",
+        f"{sec // 60}:{sec % 60:02d}",
+        "Yes" if call.recording_status == "uploaded" else "No",
+    ]
+
+
+# Same filters as /admin/calls, no pagination: every matching call as a CSV download.
+@app.get("/admin/calls/export")
+def export_calls(
+    user_id: Optional[str] = None,
+    direction: Optional[str] = None,
+    search: Optional[str] = None,
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    filters = (user_id, direction, search, start_date, end_date)
+    if filter_calls(db.query(models.Call), *filters).order_by(None).count() == 0:
+        return Response(status_code=204)  # nothing to export; the dashboard says so
+
+    def generate():
+        # Own session: the stream outlives the request's dependencies.
+        stream_db = SessionLocal()
+        try:
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            buf.write("﻿")  # UTF-8 BOM so Excel reads names/Unicode correctly
+            writer.writerow(EXPORT_HEADER)
+            q = (
+                filter_calls(stream_db.query(models.Call, models.User.name), *filters)
+                .outerjoin(models.User, models.User.id == models.Call.user_id)
+                .order_by(models.Call.started_at.desc(), models.Call.id)
+                .yield_per(EXPORT_CHUNK)  # server-side cursor: never the whole result in memory
+            )
+            for i, (call, agent_name) in enumerate(q, start=1):
+                writer.writerow(export_row(call, agent_name))
+                if i % EXPORT_CHUNK == 0:
+                    yield buf.getvalue()
+                    buf.seek(0)
+                    buf.truncate(0)
+            yield buf.getvalue()
+        finally:
+            stream_db.close()
+
+    filename = f"calls_{datetime.now(IST).date().isoformat()}.csv"
+    return StreamingResponse(
+        generate(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/admin/stats")
