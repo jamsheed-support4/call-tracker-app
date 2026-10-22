@@ -25,9 +25,16 @@ SECRET_KEY = "dev-secret-change-me-on-the-real-server"
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 12
 
-def create_token(user_id: str, role: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(hours=TOKEN_EXPIRE_HOURS)
-    payload = {"sub": user_id, "role": role, "exp": expire}
+# expires_in=None issues a token with no "exp" claim (never expires).
+# Such tokens are still revoked by get_current_user's is_active check.
+def create_token(
+    user_id: str,
+    role: str,
+    expires_in: Optional[timedelta] = timedelta(hours=TOKEN_EXPIRE_HOURS),
+) -> str:
+    payload = {"sub": user_id, "role": role}
+    if expires_in is not None:
+        payload["exp"] = datetime.now(timezone.utc) + expires_in
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 # This tells FastAPI where the login endpoint is, so /docs shows an Authorize button.

@@ -105,7 +105,12 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
-    token = create_token(user_id=user.id, role=user.role)
+    # Agents (phone app) get a non-expiring token so background sync never stops;
+    # disabling the agent (is_active=False) revokes it. Admins keep the 12h expiry.
+    if user.role == "agent":
+        token = create_token(user_id=user.id, role=user.role, expires_in=None)
+    else:
+        token = create_token(user_id=user.id, role=user.role)
     return {
         "access_token": token,
         "token_type": "bearer",
