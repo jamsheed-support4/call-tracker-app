@@ -60,6 +60,8 @@ export async function getCalls(params: {
   end_date?: string; // ISO datetime with offset, inclusive
   limit?: number;
   offset?: number;
+  sort_by?: "started_at" | "duration_sec";
+  sort_dir?: "asc" | "desc";
 }): Promise<CallPage> {
   const q = new URLSearchParams();
   if (params.direction) q.set("direction", params.direction);
@@ -69,6 +71,8 @@ export async function getCalls(params: {
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.limit) q.set("limit", String(params.limit));
   if (params.offset) q.set("offset", String(params.offset));
+  if (params.sort_by) q.set("sort_by", params.sort_by);
+  if (params.sort_dir) q.set("sort_dir", params.sort_dir);
   const res = await fetch(`${BASE}/admin/calls?${q.toString()}`, { headers: authHeaders() });
   if (res.status === 401) throw new Error("unauthorized");
   if (!res.ok) throw new Error("Failed to load calls");

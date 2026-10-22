@@ -6,7 +6,9 @@ import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken
 import RecordingCell from "@/app/_components/RecordingCell";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
-type QuickRange = "today" | "week" | null;
+type QuickRange = "today" | "week" | "month" | null;
+type SortBy = "started_at" | "duration_sec";
+type SortDir = "asc" | "desc";
 
 export default function Dashboard() {
   const [calls, setCalls] = useState<Call[]>([]);
@@ -22,6 +24,8 @@ export default function Dashboard() {
   const [toDate, setToDate] = useState("");
   const [quickRange, setQuickRange] = useState<QuickRange>(null); // which quick button set the range
   const [page, setPage] = useState(1);
+  const [sortBy, setSortBy] = useState<SortBy>("started_at"); // default: newest first
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -96,7 +100,19 @@ export default function Dashboard() {
   const toggleQuickRange = (which: Exclude<QuickRange, null>) => {
     if (quickRange === which) return setRange("", "");
     const today = istToday();
-    setRange(which === "today" ? today : istWeekStart(today), today, which);
+    const from = which === "today" ? today : which === "week" ? istWeekStart(today) : istMonthStart(today);
+    setRange(from, today, which);
+  };
+
+  // Clicking the active column flips the direction; a new column starts descending.
+  const toggleSort = (column: SortBy) => {
+    if (column === sortBy) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(column);
+      setSortDir("desc");
+    }
+    setPage(1);
   };
 
   // Load the agent list once for the filter dropdown.
@@ -132,6 +148,8 @@ export default function Dashboard() {
         end_date: toDate ? `${toDate}T23:59:59.999+05:30` : undefined,
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
+        sort_by: sortBy,
+        sort_dir: sortDir,
       }),
       getStats(),
     ])
@@ -156,7 +174,7 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [direction, agentId, search, fromDate, toDate, page, router]);
+  }, [direction, agentId, search, fromDate, toDate, page, sortBy, sortDir, router]);
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -263,6 +281,8 @@ export default function Dashboard() {
           <div className="flex items-center gap-2 sm:ml-auto">
             <RangeButton label="Today" active={quickRange === "today"} onClick={() => toggleQuickRange("today")} />
             <RangeButton label="This week" active={quickRange === "week"} onClick={() => toggleQuickRange("week")} />
+            <RangeButton label="This month" active={quickRange === "month"} onClick={() => toggleQuickRange("month")} />
+            <RangeButton label="All" active={!fromDate && !toDate} onClick={() => setRange("", "")} />
             <label className="flex items-center gap-1.5 text-sm text-slate-500">
               From
               <input
@@ -331,8 +351,8 @@ export default function Dashboard() {
                   <th className="px-5 py-3 font-medium">Contact</th>
                   <th className="px-5 py-3 font-medium">Agent</th>
                   <th className="px-5 py-3 font-medium">Direction</th>
-                  <th className="px-5 py-3 font-medium">Time</th>
-                  <th className="px-5 py-3 font-medium">Duration</th>
+                  <SortHeader label="Time" column="started_at" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
+                  <SortHeader label="Duration" column="duration_sec" sortBy={sortBy} sortDir={sortDir} onSort={toggleSort} />
                   <th className="px-5 py-3 font-medium">Recording</th>
                 </tr>
               </thead>
@@ -415,6 +435,35 @@ function istWeekStart(day: string): string {
   const sinceMonday = (d.getUTCDay() + 6) % 7;
   d.setUTCDate(d.getUTCDate() - sinceMonday);
   return d.toISOString().slice(0, 10);
+}
+
+// 1st of the month containing `day` (YYYY-MM-DD).
+function istMonthStart(day: string): string {
+  return `${day.slice(0, 8)}01`;
+}
+
+function SortHeader({ label, column, sortBy, sortDir, onSort }: {
+  label: string;
+  column: SortBy;
+  sortBy: SortBy;
+  sortDir: SortDir;
+  onSort: (column: SortBy) => void;
+}) {
+  const active = sortBy === column;
+  return (
+    <th
+      className="px-5 py-3 font-medium"
+      aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+    >
+      <button
+        onClick={() => onSort(column)}
+        className={`inline-flex items-center gap-1 uppercase tracking-wide hover:text-slate-600 ${active ? "text-slate-600" : ""}`}
+      >
+        {label}
+        {active && <span aria-hidden="true">{sortDir === "asc" ? "▲" : "▼"}</span>}
+      </button>
+    </th>
+  );
 }
 
 function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {

@@ -431,6 +431,13 @@ def filter_calls(
     return q
 
 
+# Columns the dashboard table may sort by; anything else falls back to the default.
+SORTABLE_CALL_COLUMNS = {
+    "started_at": models.Call.started_at,
+    "duration_sec": models.Call.duration_sec,
+}
+
+
 @app.get("/admin/calls", response_model=CallPage)
 def list_calls(
     user_id: Optional[str] = None,
@@ -440,6 +447,8 @@ def list_calls(
     end_date: Optional[datetime] = None,
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    sort_by: Optional[str] = None,
+    sort_dir: Optional[str] = None,
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
@@ -447,10 +456,17 @@ def list_calls(
 
     total = q.order_by(None).count()
 
+    # Default (and fallback for unknown values) is newest-first; id keeps paging stable on ties.
+    column = SORTABLE_CALL_COLUMNS.get(sort_by, models.Call.started_at)
+    ordering = column.asc() if sort_dir == "asc" else column.desc()
+    order = [ordering, models.Call.id]
+    if column is not models.Call.started_at:
+        order.insert(1, models.Call.started_at.desc())  # equal durations: newest first
+
     # joinedload pulls each call's user in the same query (no N+1 for agent_name).
     rows = (
         q.options(joinedload(models.Call.user))
-        .order_by(models.Call.started_at.desc(), models.Call.id)
+        .order_by(*order)
         .limit(limit)
         .offset(offset)
         .all()
