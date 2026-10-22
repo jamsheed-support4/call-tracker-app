@@ -109,12 +109,28 @@ async function apiFetch(path: string, init: RequestInit = {}): Promise<Response>
   return res;
 }
 
+// Login was throttled (429); the error's message is the server's text to show.
+const TOO_MANY_ATTEMPTS = "TooManyAttempts";
+export function isTooManyAttempts(e: unknown): e is Error {
+  return e instanceof Error && e.name === TOO_MANY_ATTEMPTS;
+}
+
 export async function login(email: string, password: string) {
   // the login endpoint expects form fields, not JSON
   const body = new URLSearchParams();
   body.set("username", email);
   body.set("password", password);
   const res = await fetch(`${BASE}/auth/login`, { method: "POST", body });
+  if (res.status === 429) {
+    const data = await res.json().catch(() => ({}));
+    const err = new Error(
+      typeof data.detail === "string"
+        ? data.detail
+        : "Too many failed attempts. Please try again in a few minutes."
+    );
+    err.name = TOO_MANY_ATTEMPTS;
+    throw err;
+  }
   if (!res.ok) throw new Error("Incorrect email or password");
   const data = await res.json();
   saveToken(data.access_token);

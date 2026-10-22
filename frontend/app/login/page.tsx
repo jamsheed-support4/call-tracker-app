@@ -2,7 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
-import { login, wasSessionExpired } from "@/lib/api";
+import { isTooManyAttempts, login, wasSessionExpired } from "@/lib/api";
 
 const noSubscribe = () => () => {}; // the flag only changes across page loads
 
@@ -30,8 +30,8 @@ export default function LoginPage() {
         return;
       }
       router.push("/");
-    } catch {
-      setError("Incorrect email or password");
+    } catch (e) {
+      setError(isTooManyAttempts(e) ? e.message : "Incorrect email or password");
     } finally {
       setLoading(false);
     }

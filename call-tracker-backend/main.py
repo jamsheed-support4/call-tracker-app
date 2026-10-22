@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import FastAPI, Depends, HTTPException, Query
+from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -19,6 +19,7 @@ import os
 from fastapi import UploadFile, File, Form
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import storage
+import login_throttle
 
 
 Base.metadata.create_all(bind=engine)  # safety: ensure tables exist
@@ -101,9 +102,19 @@ def health():
     return {"status": "ok", "service": "call-tracker"}
 
 @app.post("/auth/login")
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    # Throttle gate: too many recent failures from this IP -> 429 before any lookup.
+    ip = login_throttle.client_ip(request)
+    wait = login_throttle.retry_after(ip)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed attempts. Please try again in a few minutes.",
+            headers={"Retry-After": str(wait)},
+        )
     user = db.query(models.User).filter(models.User.email == form.username.lower()).first()
     if not user or not verify_password(form.password, user.password_hash):
+        login_throttle.record_failure(ip)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
@@ -113,6 +124,7 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
         token = create_token(user_id=user.id, role=user.role, expires_in=None)
     else:
         token = create_token(user_id=user.id, role=user.role)
+    login_throttle.reset(ip)
     return {
         "access_token": token,
         "token_type": "bearer",
