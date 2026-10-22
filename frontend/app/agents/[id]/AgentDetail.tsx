@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { getCalls, getStats, getAgents, clearToken, getToken, fetchRecording, type Call, type Stat, type Agent } from "@/lib/api";
+import { getCalls, getStats, getAgents, clearToken, getToken, type Call, type Stat, type Agent } from "@/lib/api";
+import RecordingCell from "@/app/_components/RecordingCell";
 
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
@@ -365,42 +366,6 @@ function DirectionBadge({ direction }: { direction: string }) {
     <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${styles[direction] || "bg-slate-100 text-slate-600"}`}>
       {direction}
     </span>
-  );
-}
-
-function RecordingCell({ call }: { call: Call }) {
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  if (call.recording_status === "not_needed")
-    return <span className="text-xs text-slate-400">—</span>;
-  if (call.recording_status === "not_found")
-    return <span className="text-xs text-red-500">Not found</span>;
-  if (call.recording_status !== "uploaded")
-    return <span className="text-xs text-amber-600">Pending</span>;
-
-  if (audioUrl) {
-    return <audio controls src={audioUrl} className="h-8 w-48" />;
-  }
-
-  return (
-    <button
-      onClick={async () => {
-        setLoading(true);
-        try {
-          const url = await fetchRecording(call.id);
-          setAudioUrl(url);
-        } catch {
-          // ignore for now
-        } finally {
-          setLoading(false);
-        }
-      }}
-      className="rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-      disabled={loading}
-    >
-      {loading ? "Loading…" : "▶ Play"}
-    </button>
   );
 }
 

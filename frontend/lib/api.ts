@@ -119,13 +119,13 @@ export async function getStatsSummary(): Promise<StatsSummary> {
   return res.json();
 }
 
-export async function fetchRecording(callId: string): Promise<string> {
-  const res = await fetch(`${BASE}/admin/calls/${callId}/recording`, {
-    headers: authHeaders(),
-  });
+// A call's recording (.m4a) as a blob. The caller owns any object URL made from it
+// and must revoke it when done.
+export async function getRecordingBlob(callId: string): Promise<Blob> {
+  const res = await fetch(`${BASE}/admin/calls/${callId}/recording`, { headers: authHeaders() });
+  if (res.status === 401) throw new Error("unauthorized");
   if (!res.ok) throw new Error("Recording not available");
-  const blob = await res.blob();
-  return URL.createObjectURL(blob); // temporary in-browser URL for the audio player
+  return res.blob();
 }
 
 export type Agent = {
