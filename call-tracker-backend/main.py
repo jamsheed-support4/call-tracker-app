@@ -470,3 +470,74 @@ def stats(db: Session = Depends(get_db),admin: models.User = Depends(require_adm
         for r in rows
     ]
 
+
+
+class TopCaller(BaseModel):
+    user_id: str
+    name: str
+    call_count: int
+
+
+class DailyCount(BaseModel):
+    date: str  # YYYY-MM-DD, India time
+    count: int
+
+
+class StatsSummary(BaseModel):
+    total_calls: int
+    top_caller: Optional[TopCaller]  # None when there are no calls yet
+    avg_duration_seconds: float  # over calls with duration > 0; 0 if none
+    missed_calls: int
+    missed_call_rate: float  # fraction 0..1 (missed ÷ total); 0 if no calls
+    daily_counts: list[DailyCount]  # last 14 days incl. today, oldest first
+
+
+TREND_DAYS = 14
+
+
+# Dashboard-wide stats. All aggregation happens in SQL; only ~14 small rows come back.
+@app.get("/admin/stats/summary", response_model=StatsSummary)
+def stats_summary(db: Session = Depends(get_db), admin: models.User = Depends(require_admin)):
+    Call = models.Call
+
+    totals = db.query(
+        func.count(Call.id).label("total"),
+        func.count(Call.id).filter(Call.direction == "missed").label("missed"),
+        func.avg(Call.duration_sec).filter(Call.duration_sec > 0).label("avg_duration"),
+    ).one()
+    total = totals.total or 0
+    missed = totals.missed or 0
+
+    top = (
+        db.query(Call.user_id, models.User.name, func.count(Call.id).label("call_count"))
+        .join(models.User, models.User.id == Call.user_id)
+        .group_by(Call.user_id, models.User.name)
+        .order_by(func.count(Call.id).desc(), models.User.name)
+        .first()
+    )
+
+    # Bucket by the calendar day in India time, so days match what the admin sees.
+    today = datetime.now(IST).date()
+    first_day = today - timedelta(days=TREND_DAYS - 1)
+    since = datetime(first_day.year, first_day.month, first_day.day, tzinfo=IST)
+    ist_day = func.date(func.timezone("Asia/Kolkata", Call.started_at))
+    rows = (
+        db.query(ist_day.label("day"), func.count(Call.id).label("count"))
+        .filter(Call.started_at >= since)
+        .group_by(ist_day)
+        .all()
+    )
+    by_day = {r.day: r.count for r in rows}
+    daily = [
+        DailyCount(date=d.isoformat(), count=by_day.get(d, 0))
+        for d in (first_day + timedelta(days=i) for i in range(TREND_DAYS))
+    ]
+
+    return StatsSummary(
+        total_calls=total,
+        top_caller=TopCaller(user_id=top.user_id, name=top.name, call_count=top.call_count) if top else None,
+        avg_duration_seconds=round(float(totals.avg_duration or 0), 1),
+        missed_calls=missed,
+        missed_call_rate=round(missed / total, 4) if total else 0.0,
+        daily_counts=daily,
+    )

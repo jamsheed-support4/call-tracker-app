@@ -82,6 +82,22 @@ export async function getStats(): Promise<Stat[]> {
   return res.json();
 }
 
+export type StatsSummary = {
+  total_calls: number;
+  top_caller: { user_id: string; name: string; call_count: number } | null;
+  avg_duration_seconds: number;
+  missed_calls: number;
+  missed_call_rate: number; // fraction 0..1
+  daily_counts: { date: string; count: number }[]; // last 14 days, oldest first
+};
+
+export async function getStatsSummary(): Promise<StatsSummary> {
+  const res = await fetch(`${BASE}/admin/stats/summary`, { headers: authHeaders() });
+  if (res.status === 401) throw new Error("unauthorized");
+  if (!res.ok) throw new Error("Failed to load stats summary");
+  return res.json();
+}
+
 export async function fetchRecording(callId: string): Promise<string> {
   const res = await fetch(`${BASE}/admin/calls/${callId}/recording`, {
     headers: authHeaders(),

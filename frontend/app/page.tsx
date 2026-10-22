@@ -2,7 +2,8 @@
 import { useRouter } from "next/navigation";
 
 import { useEffect, useState } from "react";
-import { getCalls, getStats, getAgents, clearToken, getToken, fetchRecording, type Call, type Stat, type Agent } from "@/lib/api";const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
+import { getCalls, getStats, getStatsSummary, getAgents, clearToken, getToken, fetchRecording, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
+const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | null;
 
@@ -10,6 +11,7 @@ export default function Dashboard() {
   const [calls, setCalls] = useState<Call[]>([]);
   const [total, setTotal] = useState(0);
   const [stats, setStats] = useState<Stat[]>([]);
+  const [summary, setSummary] = useState<StatsSummary | null>(null);
   const [direction, setDirection] = useState("all");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState("all");
@@ -60,6 +62,14 @@ export default function Dashboard() {
     getAgents()
       .then(setAgents)
       .catch(() => {}); // the calls effect below already handles auth errors
+  }, []);
+
+  // Dashboard-wide summary + 14-day trend; independent of the table filters, so load once.
+  useEffect(() => {
+    if (!getToken()) return;
+    getStatsSummary()
+      .then(setSummary)
+      .catch(() => {}); // tiles fall back to "—"; the calls effect handles auth errors
   }, []);
 
   useEffect(() => {
@@ -136,10 +146,32 @@ export default function Dashboard() {
         
 
         {/* Summary cards */}
-        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <StatCard label="Total calls" value={totalCalls.toString()} />
-          <StatCard label="Total talk time" value={`${totalMinutes.toFixed(0)} min`} />
-          <StatCard label="Active agents" value={stats.length.toString()} />
+        <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard label="Total calls" value={(summary?.total_calls ?? totalCalls).toString()} />
+          <StatCard
+            label="Top caller"
+            value={summary?.top_caller?.name ?? "—"}
+            sub={summary?.top_caller ? `${summary.top_caller.call_count} calls` : undefined}
+          />
+          <StatCard
+            label="Avg duration"
+            value={summary && summary.avg_duration_seconds > 0 ? formatDuration(Math.round(summary.avg_duration_seconds)) : "—"}
+            sub="answered calls"
+          />
+          <StatCard
+            label="Missed-call rate"
+            value={summary && summary.total_calls > 0 ? `${(summary.missed_call_rate * 100).toFixed(1)}%` : "—"}
+            sub={summary && summary.total_calls > 0 ? `${summary.missed_calls} of ${summary.total_calls}` : undefined}
+          />
+        </div>
+        <div className="mb-8 grid grid-cols-1 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 lg:col-span-1 lg:grid-cols-1">
+            <StatCard label="Total talk time" value={`${totalMinutes.toFixed(0)} min`} />
+            <StatCard label="Active agents" value={stats.length.toString()} />
+          </div>
+          <div className="lg:col-span-3">
+            <DailyChart days={summary?.daily_counts ?? []} />
+          </div>
         </div>
 
         {/* Filter */}
@@ -332,13 +364,59 @@ function istWeekStart(day: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="rounded-xl bg-white p-5 ring-1 ring-slate-200">
       <div className="text-xs font-medium uppercase tracking-wide text-slate-400">{label}</div>
-      <div className="mt-2 text-2xl font-semibold">{value}</div>
+      <div className="mt-2 truncate text-2xl font-semibold" title={value}>{value}</div>
+      {sub && <div className="mt-0.5 text-xs text-slate-400">{sub}</div>}
     </div>
   );
+}
+
+// Calls per day (India time) as a lightweight CSS bar chart; hover a bar for its count.
+function DailyChart({ days }: { days: { date: string; count: number }[] }) {
+  const max = Math.max(0, ...days.map((d) => d.count));
+  const total = days.reduce((sum, d) => sum + d.count, 0);
+  return (
+    <div className="flex h-full flex-col rounded-xl bg-white p-5 ring-1 ring-slate-200">
+      <div className="flex items-baseline justify-between">
+        <div className="text-xs font-medium uppercase tracking-wide text-slate-400">Calls per day · last 14 days</div>
+        <div className="text-xs text-slate-400">{total} total</div>
+      </div>
+      {days.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center py-10 text-sm text-slate-400">No data yet.</div>
+      ) : (
+        <>
+          <div className="mt-4 flex h-32 flex-1 items-end gap-0.5 border-b border-slate-200" role="img"
+               aria-label={`Calls per day: ${days.map((d) => `${shortDay(d.date)} ${d.count}`).join(", ")}`}>
+            {days.map((d) => (
+              // Full-height column = generous hover target; the bar inside is the mark.
+              <div key={d.date} className="group relative flex h-full flex-1 items-end">
+                <div
+                  className="w-full rounded-t bg-slate-700 transition-colors group-hover:bg-slate-900"
+                  style={{ height: max > 0 ? `${(d.count / max) * 100}%` : "0%", minHeight: d.count > 0 ? 2 : 0 }}
+                />
+                <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-xs text-white opacity-0 shadow group-hover:opacity-100">
+                  {shortDay(d.date)} · {d.count} {d.count === 1 ? "call" : "calls"}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-1.5 flex justify-between text-[11px] text-slate-400">
+            <span>{shortDay(days[0].date)}</span>
+            <span>{max > 0 ? `peak ${max}/day` : "no calls in this period"}</span>
+            <span>{shortDay(days[days.length - 1].date)}</span>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// "2026-10-22" -> "22 Oct" (a plain calendar date, so format it in UTC to avoid shifting).
+function shortDay(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 }
 
 function DirectionBadge({ direction }: { direction: string }) {
