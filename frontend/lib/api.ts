@@ -286,3 +286,32 @@ export async function deleteAgent(id: string): Promise<void> {
     throw new Error(body.detail || "Failed to delete agent");
   }
 }
+
+export type RecordingBadge = "good" | "low" | "none" | "no_calls";
+export type SyncBadge = "active" | "stale" | "critical" | "no_data";
+
+export type AgentHealth = {
+  user_id: string;
+  name: string;
+  answered_calls: number; // calls in the window that should have a recording
+  recordings: number; // of those, uploaded
+  missing: number;
+  uploading: number; // fresh pending calls, not counted as missing yet
+  coverage: number | null; // fraction 0..1; null when no answered calls
+  recording_badge: RecordingBadge;
+  last_synced_at: string | null; // ISO with +05:30 offset
+  last_call_at: string | null;
+  sync_badge: SyncBadge;
+};
+
+export type HealthReport = {
+  days: number;
+  generated_at: string;
+  agents: AgentHealth[]; // active agents only
+};
+
+export async function getHealth(days = 7): Promise<HealthReport> {
+  const res = await apiFetch(`/admin/health?days=${days}`);
+  if (!res.ok) throw new Error("Failed to load health report");
+  return res.json();
+}

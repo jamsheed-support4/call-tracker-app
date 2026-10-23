@@ -686,3 +686,115 @@ def stats_summary(db: Session = Depends(get_db), admin: models.User = Depends(re
         missed_call_rate=round(missed / total, 4) if total else 0.0,
         daily_counts=daily,
     )
+
+
+class AgentHealth(BaseModel):
+    user_id: str
+    name: str
+    answered_calls: int  # calls in the window that should have a recording
+    recordings: int  # of those, uploaded
+    missing: int  # answered_calls - recordings
+    uploading: int  # pending calls received within the grace period (not counted as missing)
+    coverage: Optional[float]  # recordings ÷ answered_calls (0..1); None if no answered calls
+    recording_badge: str  # good / low / none / no_calls
+    last_synced_at: Optional[datetime]  # newest call the server received from this agent (IST)
+    last_call_at: Optional[datetime]  # newest call start time (IST)
+    sync_badge: str  # active / stale / critical / no_data
+
+
+class HealthReport(BaseModel):
+    days: int
+    generated_at: datetime  # IST
+    agents: list[AgentHealth]
+
+
+RECORDING_GRACE = timedelta(hours=1)  # a pending call this fresh is still uploading, not missing
+GOOD_COVERAGE = 0.8
+STALE_AFTER = timedelta(hours=24)
+CRITICAL_AFTER = timedelta(hours=72)
+
+
+def recording_badge(answered: int, recordings: int) -> str:
+    if answered == 0:
+        return "no_calls"
+    if recordings == 0:
+        return "none"
+    return "good" if recordings / answered >= GOOD_COVERAGE else "low"
+
+
+# Devices.last_synced_at is never written by the sync path, so the newest call the
+# server received (calls.created_at) stands in for "last sync". A phone that synced
+# but had no new calls therefore looks the same as one that stopped syncing.
+def sync_badge(last_synced_at: Optional[datetime], now: datetime) -> str:
+    if last_synced_at is None:
+        return "no_data"
+    age = now - last_synced_at
+    if age > CRITICAL_AFTER:
+        return "critical"
+    return "stale" if age >= STALE_AFTER else "active"
+
+
+# Recording gaps + sync health per active agent. Aggregation is one grouped query.
+@app.get("/admin/health", response_model=HealthReport)
+def health_report(
+    days: int = Query(default=7, ge=1, le=90),
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    Call = models.Call
+    now = datetime.now(timezone.utc)
+    window_start = now - timedelta(days=days)
+    in_window = Call.started_at >= window_start
+    uploading = (Call.recording_status == "pending") & (Call.created_at >= now - RECORDING_GRACE)
+
+    per_user = (
+        db.query(
+            Call.user_id.label("user_id"),
+            func.count(Call.id).filter(
+                in_window, Call.recording_status != "not_needed", ~uploading
+            ).label("answered"),
+            func.count(Call.id).filter(in_window, Call.recording_status == "uploaded").label("recordings"),
+            func.count(Call.id).filter(in_window, uploading).label("uploading"),
+            func.max(Call.created_at).label("last_synced_at"),  # all time, not just the window
+            func.max(Call.started_at).label("last_call_at"),
+        )
+        .group_by(Call.user_id)
+        .subquery()
+    )
+    rows = (
+        db.query(
+            models.User.id,
+            models.User.name,
+            func.coalesce(per_user.c.answered, 0).label("answered"),
+            func.coalesce(per_user.c.recordings, 0).label("recordings"),
+            func.coalesce(per_user.c.uploading, 0).label("uploading"),
+            per_user.c.last_synced_at,
+            per_user.c.last_call_at,
+        )
+        .outerjoin(per_user, per_user.c.user_id == models.User.id)
+        .filter(models.User.role == "agent", models.User.is_active.is_(True))
+        .order_by(models.User.name)
+        .all()
+    )
+
+    def ist(dt: Optional[datetime]) -> Optional[datetime]:
+        return dt.astimezone(IST) if dt else None
+
+    agents = []
+    for r in rows:
+        # An upload counted for a call that is (oddly) not "expected" can't push coverage past 100%.
+        recordings = min(r.recordings, r.answered)
+        agents.append(AgentHealth(
+            user_id=r.id,
+            name=r.name,
+            answered_calls=r.answered,
+            recordings=recordings,
+            missing=r.answered - recordings,
+            uploading=r.uploading,
+            coverage=round(recordings / r.answered, 4) if r.answered else None,
+            recording_badge=recording_badge(r.answered, recordings),
+            last_synced_at=ist(r.last_synced_at),
+            last_call_at=ist(r.last_call_at),
+            sync_badge=sync_badge(r.last_synced_at, now),
+        ))
+    return HealthReport(days=days, generated_at=now.astimezone(IST), agents=agents)
