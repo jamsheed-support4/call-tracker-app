@@ -435,6 +435,46 @@ def upload_recording(
     return {"status": "uploaded", "size_bytes": len(contents)}
 
 
+# Retry list for the app: this user's calls that should have audio but don't yet.
+# Read-only. The user comes from the token (never from the query), same as /calls/batch.
+PENDING_RECORDINGS_WINDOW = timedelta(days=7)
+PENDING_RECORDINGS_MAX = 500
+
+
+class PendingRecordingOut(BaseModel):
+    client_call_id: str
+    phone_number: Optional[str]
+    contact_name: Optional[str]
+    started_at: Optional[datetime]
+    duration_sec: int
+
+    class Config:
+        from_attributes = True
+
+
+@app.get("/recordings/pending", response_model=list[PendingRecordingOut])
+def pending_recordings(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    since = datetime.now(timezone.utc) - PENDING_RECORDINGS_WINDOW
+    return (
+        db.query(models.Call)
+        .filter(
+            models.Call.user_id == user.id,
+            models.Call.duration_sec > 0,
+            or_(
+                models.Call.recording_status.is_(None),
+                models.Call.recording_status != "uploaded",
+            ),
+            models.Call.started_at >= since,
+        )
+        .order_by(models.Call.started_at.desc())
+        .limit(PENDING_RECORDINGS_MAX)
+        .all()
+    )
+
+
 @app.get("/admin/calls/{call_id}/recording")
 def get_recording(
     call_id: str,
