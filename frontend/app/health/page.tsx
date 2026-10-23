@@ -90,7 +90,7 @@ export default function HealthPage() {
                   <th className="px-5 py-3 font-medium">Calls ({days}d)</th>
                   <th className="px-5 py-3 font-medium">Recordings</th>
                   <th className="px-5 py-3 font-medium">Recording</th>
-                  <th className="px-5 py-3 font-medium">Last synced</th>
+                  <th className="px-5 py-3 font-medium">Last seen</th>
                   <th className="px-5 py-3 font-medium">Sync</th>
                 </tr>
               </thead>
@@ -144,7 +144,8 @@ export default function HealthPage() {
           <p className="mt-3 text-xs text-slate-400">
             Calls = answered calls in the last {days} days (missed/zero-length calls excluded). Recording: Good ≥ 80%
             coverage. Calls received in the last hour that are still uploading aren&apos;t counted as missing. Last
-            synced = when the server last received a call from the phone; Stale after 24h, Critical after 72h.
+            seen = when the phone last contacted the server (a call or an automatic heartbeat); Stale after 24h,
+            Critical after 72h.
           </p>
         )}
       </div>
