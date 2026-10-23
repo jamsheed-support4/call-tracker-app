@@ -372,6 +372,25 @@ def receive_calls(
     return {"received": len(rows), "need_recording": need_recording}
 
 
+# Heartbeat: the app pings this so "last synced" reflects a live phone even when
+# there are no new calls. Separate from /calls/batch; touches only the caller's device.
+@app.post("/sync/heartbeat")
+def sync_heartbeat(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    now = datetime.now(timezone.utc)
+    updated = (
+        db.query(models.Device)
+        .filter(models.Device.user_id == user.id)
+        .update({models.Device.last_synced_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    if not updated:  # no registered device yet — nothing to record
+        return {"status": "no_device", "synced_at": None}
+    return {"status": "ok", "synced_at": now.astimezone(IST)}
+
+
 @app.post("/recordings/upload")
 def upload_recording(
     device_id: str = Form(...),
@@ -697,7 +716,7 @@ class AgentHealth(BaseModel):
     uploading: int  # pending calls received within the grace period (not counted as missing)
     coverage: Optional[float]  # recordings ÷ answered_calls (0..1); None if no answered calls
     recording_badge: str  # good / low / none / no_calls
-    last_synced_at: Optional[datetime]  # newest call the server received from this agent (IST)
+    last_synced_at: Optional[datetime]  # device heartbeat, else newest call received (IST)
     last_call_at: Optional[datetime]  # newest call start time (IST)
     sync_badge: str  # active / stale / critical / no_data
 
@@ -722,9 +741,8 @@ def recording_badge(answered: int, recordings: int) -> str:
     return "good" if recordings / answered >= GOOD_COVERAGE else "low"
 
 
-# Devices.last_synced_at is never written by the sync path, so the newest call the
-# server received (calls.created_at) stands in for "last sync". A phone that synced
-# but had no new calls therefore looks the same as one that stopped syncing.
+# "Last sync" is Devices.last_synced_at, written by /sync/heartbeat. For a phone that
+# hasn't pinged yet, the newest call the server received (calls.created_at) stands in.
 def sync_badge(last_synced_at: Optional[datetime], now: datetime) -> str:
     if last_synced_at is None:
         return "no_data"
@@ -761,6 +779,14 @@ def health_report(
         .group_by(Call.user_id)
         .subquery()
     )
+    heartbeat = (
+        db.query(
+            models.Device.user_id.label("user_id"),
+            func.max(models.Device.last_synced_at).label("last_heartbeat_at"),
+        )
+        .group_by(models.Device.user_id)
+        .subquery()
+    )
     rows = (
         db.query(
             models.User.id,
@@ -768,10 +794,11 @@ def health_report(
             func.coalesce(per_user.c.answered, 0).label("answered"),
             func.coalesce(per_user.c.recordings, 0).label("recordings"),
             func.coalesce(per_user.c.uploading, 0).label("uploading"),
-            per_user.c.last_synced_at,
+            func.coalesce(heartbeat.c.last_heartbeat_at, per_user.c.last_synced_at).label("last_synced_at"),
             per_user.c.last_call_at,
         )
         .outerjoin(per_user, per_user.c.user_id == models.User.id)
+        .outerjoin(heartbeat, heartbeat.c.user_id == models.User.id)
         .filter(models.User.role == "agent", models.User.is_active.is_(True))
         .order_by(models.User.name)
         .all()
