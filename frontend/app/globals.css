@@ -21,16 +21,25 @@
   --color-primary: #5e81f4;
   --color-primary-tint: #eff2fe; /* primary at 10% over white */
 
-  /* Status, each with the kit's 10%-over-white tint for badges and icon tiles */
+  /* Status, each with the kit's 10%-over-white tint for badges and icon tiles.
+     The kit labels its tags in the full-strength colour, which lands at
+     1.5–3.4:1 on its own tint. The `-ink` values are darkened label colours
+     for that tint, all measured at 5:1 or better — same tint, readable text. */
   --color-success: #7ce7ac;
   --color-success-tint: #f3fdf7;
+  --color-success-ink: #157a4c;
   --color-warning: #f4be5e;
   --color-warning-tint: #fef9ef;
+  --color-warning-ink: #92610a;
   --color-danger: #ff808b;
   --color-danger-tint: #fff2f3;
+  --color-danger-ink: #c0343f;
   --color-accent: #9698d6;
   --color-accent-tint: #f5f5fb;
+  --color-accent-ink: #5b5db8;
+  --color-primary-ink: #3a5bd9;
   --color-muted-tint: #f2f2f6;
+  --color-muted-ink: #5c5c7a;
 
   /* Type — Lato throughout */
   --font-sans: var(--font-lato), ui-sans-serif, system-ui, sans-serif;

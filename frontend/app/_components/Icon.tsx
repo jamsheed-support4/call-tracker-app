@@ -1,5 +1,6 @@
 import type { IconType } from "react-icons";
 import {
+  LiaAngleDownSolid,
   LiaAngleLeftSolid,
   LiaDownloadSolid,
   LiaHeartbeatSolid,
@@ -24,6 +25,7 @@ const ICONS = {
   play: LiaPlaySolid,
   pause: LiaPauseSolid,
   back: LiaAngleLeftSolid,
+  chevronDown: LiaAngleDownSolid,
   key: LiaKeySolid,
   signOut: LiaSignOutAltSolid,
   close: LiaTimesSolid,
