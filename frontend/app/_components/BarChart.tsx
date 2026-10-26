@@ -49,7 +49,7 @@ export default function BarChart({
                     minHeight: d.count > 0 ? 4 : 0,
                   }}
                 />
-                <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-[6px] -translate-x-1/2 whitespace-nowrap rounded-chip bg-ink px-[8px] py-[4px] text-small font-bold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-[6px] -translate-x-1/2 whitespace-nowrap rounded-chip bg-inverse px-[8px] py-[4px] text-small font-bold text-on-inverse opacity-0 transition-opacity group-hover:opacity-100">
                   {shortDay(d.date)} · {d.count} {d.count === 1 ? "call" : "calls"}
                 </div>
               </div>

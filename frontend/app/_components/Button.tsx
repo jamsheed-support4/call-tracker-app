@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes } from "react";
 // "Buttons / Plain" from the kit: solid primary, white-with-primary-border
 // outline, and a borderless variant for low-emphasis actions.
 const VARIANTS = {
-  primary: "bg-primary text-white hover:bg-primary-ink disabled:hover:bg-primary",
+  primary: "bg-primary text-white hover:bg-primary-hover disabled:hover:bg-primary",
   outline: "bg-surface text-ink border border-primary hover:bg-primary-tint",
   ghost: "bg-transparent text-muted hover:bg-canvas hover:text-ink",
   // Neutral bordered control, for the toolbar's popover triggers.

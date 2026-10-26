@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { clearToken } from "@/lib/api";
 import ChangePasswordButton from "./ChangePasswordButton";
 import Icon from "./Icon";
+import ThemeToggle from "./ThemeToggle";
 import { pageHeading } from "./nav";
 
 // "Navigation Web / Top Bar": 84px tall, page title on the left, 36px
@@ -21,6 +22,7 @@ export default function TopBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-[6px]">
+        <ThemeToggle />
         <ChangePasswordButton />
         <button
           onClick={() => {

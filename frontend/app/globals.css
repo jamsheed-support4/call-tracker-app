@@ -4,42 +4,53 @@
    Colours and the type scale come straight from the kit's variables; the
    radii and the shell measurements come from the "3. Dashboard / 02" frame. */
 @theme {
+  /* Every colour resolves through a theme variable defined below, so the same
+     utility (bg-surface, text-ink, …) follows the active theme. The light
+     values are the original kit hexes; see the :root block. */
+
   /* Text */
-  --color-ink: #1c1d21; /* primary text */
-  --color-muted: #8181a5; /* secondary text + resting icons */
+  --color-ink: var(--t-ink); /* primary text */
+  --color-muted: var(--t-muted); /* secondary text + resting icons */
 
   /* Surfaces */
-  --color-canvas: #f5f5fa; /* page background, table header rows */
-  --color-surface: #ffffff; /* cards */
-  --color-subtle: #f0f0f3; /* top-bar icon tiles */
+  --color-canvas: var(--t-canvas); /* page background, table header rows */
+  --color-surface: var(--t-surface); /* cards */
+  --color-elevated: var(--t-elevated); /* popovers, modals — above a card */
+  --color-input: var(--t-input); /* boxed form controls */
+  --color-subtle: var(--t-subtle); /* top-bar icon tiles */
 
   /* Lines */
-  --color-line: #ececf2; /* card + control borders */
-  --color-line-soft: #f0f0f3; /* dividers inside cards */
+  --color-line: var(--t-line); /* card + control borders */
+  --color-line-soft: var(--t-line-soft); /* dividers inside cards */
+
+  /* Reversed-out surface, for tooltips */
+  --color-inverse: var(--t-inverse);
+  --color-on-inverse: var(--t-on-inverse);
 
   /* Brand */
-  --color-primary: #5e81f4;
-  --color-primary-tint: #eff2fe; /* primary at 10% over white */
+  --color-primary: var(--t-primary);
+  --color-primary-tint: var(--t-primary-tint);
+  --color-primary-ink: var(--t-primary-ink); /* primary as *text* on a tint */
+  --color-primary-hover: var(--t-primary-hover); /* darker fill under a white label */
 
-  /* Status, each with the kit's 10%-over-white tint for badges and icon tiles.
-     The kit labels its tags in the full-strength colour, which lands at
-     1.5–3.4:1 on its own tint. The `-ink` values are darkened label colours
-     for that tint, all measured at 5:1 or better — same tint, readable text. */
-  --color-success: #7ce7ac;
-  --color-success-tint: #f3fdf7;
-  --color-success-ink: #157a4c;
-  --color-warning: #f4be5e;
-  --color-warning-tint: #fef9ef;
-  --color-warning-ink: #92610a;
-  --color-danger: #ff808b;
-  --color-danger-tint: #fff2f3;
-  --color-danger-ink: #c0343f;
-  --color-accent: #9698d6;
-  --color-accent-tint: #f5f5fb;
-  --color-accent-ink: #5b5db8;
-  --color-primary-ink: #3a5bd9;
-  --color-muted-tint: #f2f2f6;
-  --color-muted-ink: #5c5c7a;
+  /* Status: a tint for badges and icon tiles, and an `-ink` label colour for
+     that tint. The kit labels its tags in the full-strength colour, which lands
+     at 1.5–3.4:1 on its own tint; these are measured at 5:1 or better in light
+     and 6.6:1 or better in dark. */
+  --color-success: var(--t-success);
+  --color-success-tint: var(--t-success-tint);
+  --color-success-ink: var(--t-success-ink);
+  --color-warning: var(--t-warning);
+  --color-warning-tint: var(--t-warning-tint);
+  --color-warning-ink: var(--t-warning-ink);
+  --color-danger: var(--t-danger);
+  --color-danger-tint: var(--t-danger-tint);
+  --color-danger-ink: var(--t-danger-ink);
+  --color-accent: var(--t-accent);
+  --color-accent-tint: var(--t-accent-tint);
+  --color-accent-ink: var(--t-accent-ink);
+  --color-muted-tint: var(--t-muted-tint);
+  --color-muted-ink: var(--t-muted-ink);
 
   /* Type — Lato throughout */
   --font-sans: var(--font-lato), ui-sans-serif, system-ui, sans-serif;
@@ -74,6 +85,83 @@
   --spacing-rail: 84px; /* icon-only sidebar width */
   --spacing-topbar: 84px; /* top bar height */
   --spacing-gutter: 28px; /* content padding and the gap between sections */
+}
+
+/* Light — the original kit values, unchanged. */
+:root {
+  --t-ink: #1c1d21;
+  --t-muted: #8181a5;
+
+  --t-canvas: #f5f5fa;
+  --t-surface: #ffffff;
+  --t-elevated: #ffffff;
+  --t-input: #ffffff;
+  --t-subtle: #f0f0f3;
+
+  --t-line: #ececf2;
+  --t-line-soft: #f0f0f3;
+
+  --t-inverse: #1c1d21;
+  --t-on-inverse: #ffffff;
+
+  --t-primary: #5e81f4;
+  --t-primary-tint: #eff2fe; /* primary at 10% over white */
+  --t-primary-ink: #3a5bd9;
+  --t-primary-hover: #3a5bd9;
+
+  --t-success: #7ce7ac;
+  --t-success-tint: #f3fdf7;
+  --t-success-ink: #157a4c;
+  --t-warning: #f4be5e;
+  --t-warning-tint: #fef9ef;
+  --t-warning-ink: #92610a;
+  --t-danger: #ff808b;
+  --t-danger-tint: #fff2f3;
+  --t-danger-ink: #c0343f;
+  --t-accent: #9698d6;
+  --t-accent-tint: #f5f5fb;
+  --t-accent-ink: #5b5db8;
+  --t-muted-tint: #f2f2f6;
+  --t-muted-ink: #5c5c7a;
+}
+
+/* Dark. Status tints are each colour at 15% over the dark surface; the inks are
+   lightened so the pairs measure 6.6:1 or better (and 7.5:1+ on `elevated`). */
+[data-theme="dark"] {
+  --t-ink: #ececf2; /* 14.6:1 on surface */
+  --t-muted: #9b9bb4; /* 6.3:1 on surface, 5.7:1 on elevated */
+
+  --t-canvas: #121318;
+  --t-surface: #1a1b21;
+  --t-elevated: #23242b;
+  --t-input: #23242b;
+  --t-subtle: #23242b;
+
+  --t-line: #2e2f38;
+  --t-line-soft: #24252d;
+
+  --t-inverse: #ececf2; /* tooltips reverse the other way round */
+  --t-on-inverse: #121318; /* 15.8:1 */
+
+  --t-primary: #5e81f4;
+  --t-primary-tint: #242a41;
+  --t-primary-ink: #a9bcfa; /* 7.6:1 on its tint */
+  --t-primary-hover: #2f4fc7; /* 6.9:1 under a white label */
+
+  --t-success: #7ce7ac;
+  --t-success-tint: #293a36;
+  --t-success-ink: #7ce7ac; /* 7.9:1 */
+  --t-warning: #f4be5e;
+  --t-warning-tint: #3b332a;
+  --t-warning-ink: #f4be5e; /* 7.3:1 */
+  --t-danger: #ff808b;
+  --t-danger-tint: #3c2a31;
+  --t-danger-ink: #ff9ba4; /* 6.7:1 */
+  --t-accent: #9698d6;
+  --t-accent-tint: #2d2e3c;
+  --t-accent-ink: #b9bbe6; /* 7.2:1 */
+  --t-muted-tint: #292a35;
+  --t-muted-ink: #b4b4c8; /* 7.0:1 */
 }
 
 body {

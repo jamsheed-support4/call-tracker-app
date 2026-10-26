@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Lato } from "next/font/google";
 import "./globals.css";
+import ThemeProvider from "@/app/_components/ThemeProvider";
 
 // The kit uses Lato at 300/400/700 (Light, Regular, Bold).
 const lato = Lato({
@@ -16,8 +17,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${lato.variable} h-full antialiased`}>
-      <body className="min-h-full">{children}</body>
+    <html lang="en" suppressHydrationWarning className={`${lato.variable} h-full antialiased`}>
+      <body className="min-h-full">
+        <ThemeProvider>{children}</ThemeProvider>
+      </body>
     </html>
   );
 }

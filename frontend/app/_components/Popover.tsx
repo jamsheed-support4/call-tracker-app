@@ -113,7 +113,7 @@ export default function Popover({
           aria-label={ariaLabel}
           className={`absolute top-[calc(100%+6px)] z-40 ${
             align === "end" ? "right-0" : "left-0"
-          } ${width} rounded-card border border-line bg-surface p-[12px]`}
+          } ${width} rounded-card border border-line bg-elevated p-[12px]`}
         >
           <CloseContext.Provider value={close}>{children}</CloseContext.Provider>
         </div>

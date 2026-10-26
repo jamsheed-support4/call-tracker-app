@@ -2,12 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { changePassword, isUnauthorized } from "@/lib/api";
+import Button from "./Button";
+import Field, { fieldControlClass } from "./Field";
 import Icon from "./Icon";
 
 const MIN_LENGTH = 8;
-
-const inputClass =
-  "w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400";
 
 // Header button that opens a modal for the logged-in admin to change their own password.
 export default function ChangePasswordButton() {
@@ -79,7 +78,7 @@ export default function ChangePasswordButton() {
 
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-inverse/40 px-4"
           onClick={close}
         >
           <form
@@ -88,66 +87,75 @@ export default function ChangePasswordButton() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="change-password-title"
-            className="w-full max-w-sm rounded-xl bg-white p-6 shadow-lg ring-1 ring-slate-200"
+            className="w-full max-w-[400px] rounded-card border border-line bg-elevated p-gutter"
           >
-            <h2 id="change-password-title" className="mb-4 text-sm font-semibold text-slate-700">
+            <h2 id="change-password-title" className="text-h5 text-ink">
               Change password
             </h2>
-            <div className="space-y-3">
-              <input
-                type="password"
-                placeholder="Current password"
-                autoComplete="current-password"
-                value={current}
-                onChange={(e) => setCurrent(e.target.value)}
-                autoFocus
-                className={inputClass}
-              />
-              <div>
+            <div className="mt-[20px] flex flex-col gap-[16px]">
+              <Field label="Current password">
                 <input
                   type="password"
-                  placeholder={`New password (min ${MIN_LENGTH} characters)`}
-                  autoComplete="new-password"
-                  value={next}
-                  onChange={(e) => setNext(e.target.value)}
-                  className={inputClass}
+                  autoComplete="current-password"
+                  value={current}
+                  onChange={(e) => setCurrent(e.target.value)}
+                  autoFocus
+                  className={fieldControlClass}
                 />
+              </Field>
+              <div>
+                <Field label={`New password (min ${MIN_LENGTH} characters)`}>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={next}
+                    onChange={(e) => setNext(e.target.value)}
+                    className={fieldControlClass}
+                  />
+                </Field>
                 {tooShort && (
-                  <p className="mt-1 text-xs text-red-500">Must be at least {MIN_LENGTH} characters.</p>
+                  <p className="mt-[6px] text-small text-danger-ink">
+                    Must be at least {MIN_LENGTH} characters.
+                  </p>
                 )}
               </div>
               <div>
-                <input
-                  type="password"
-                  placeholder="Confirm new password"
-                  autoComplete="new-password"
-                  value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
-                  className={inputClass}
-                />
-                {mismatch && <p className="mt-1 text-xs text-red-500">Passwords don&apos;t match.</p>}
+                <Field label="Confirm new password">
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    className={fieldControlClass}
+                  />
+                </Field>
+                {mismatch && (
+                  <p className="mt-[6px] text-small text-danger-ink">Passwords don&apos;t match.</p>
+                )}
               </div>
             </div>
 
-            {error && <p className="mt-3 text-sm text-red-500">{error}</p>}
-            {success && <p className="mt-3 text-sm text-green-600">{success}</p>}
+            {error && (
+              <p className="mt-[16px] rounded-control bg-danger-tint px-[16px] py-[10px] text-body text-danger-ink">
+                {error}
+              </p>
+            )}
+            {success && (
+              <p
+                role="status"
+                className="mt-[16px] rounded-control bg-success-tint px-[16px] py-[10px] text-body text-success-ink"
+              >
+                {success}
+              </p>
+            )}
 
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={close}
-                disabled={saving}
-                className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-50"
-              >
+            <div className="mt-[20px] flex flex-wrap justify-end gap-[12px]">
+              <Button type="button" variant="outline" size="sm" onClick={close} disabled={saving}>
                 {success ? "Close" : "Cancel"}
-              </button>
-              <button
-                type="submit"
-                disabled={!canSubmit}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-              >
+              </Button>
+              <Button type="submit" size="sm" disabled={!canSubmit}>
                 {saving ? "Saving…" : "Change password"}
-              </button>
+              </Button>
             </div>
           </form>
         </div>

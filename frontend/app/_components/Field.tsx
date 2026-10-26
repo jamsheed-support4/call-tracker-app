@@ -14,7 +14,7 @@ export const fieldControlClass =
 // box, for toolbars where it sits beside 40px buttons.
 const SHELLS = {
   underline: "border-b border-line",
-  boxed: "h-[40px] rounded-control border border-line bg-surface px-[12px]",
+  boxed: "h-[40px] rounded-control border border-line bg-input px-[12px]",
 } as const;
 
 export default function Field({

@@ -52,7 +52,7 @@ export default function Sidebar() {
                   />
                 )}
                 {/* Label on hover, since the rail itself is icon-only. */}
-                <span className="pointer-events-none absolute left-full z-40 ml-2 whitespace-nowrap rounded-chip bg-ink px-2 py-1 text-small text-white opacity-0 transition-opacity group-hover:opacity-100">
+                <span className="pointer-events-none absolute left-full z-40 ml-2 whitespace-nowrap rounded-chip bg-inverse px-2 py-1 text-small text-on-inverse opacity-0 transition-opacity group-hover:opacity-100">
                   {item.label}
                 </span>
               </Link>
