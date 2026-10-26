@@ -10,23 +10,32 @@ export const fieldControlClass =
 
 // "Forms / Input": an optional muted label above, an optional 18px icon on the
 // left, and a 1px bottom rule that turns primary on focus.
+// `underline` is the kit's form input. `boxed` is the same control in a bordered
+// box, for toolbars where it sits beside 40px buttons.
+const SHELLS = {
+  underline: "border-b border-line",
+  boxed: "h-[40px] rounded-control border border-line bg-surface px-[12px]",
+} as const;
+
 export default function Field({
   label,
   icon,
   trailing,
+  variant = "underline",
   className = "",
   children,
 }: {
   label?: string;
   icon?: IconName;
   trailing?: ReactNode;
+  variant?: keyof typeof SHELLS;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <label className={`group flex flex-col justify-end ${className}`}>
       {label && <span className="text-small text-muted">{label}</span>}
-      <span className="flex items-center gap-[10px] border-b border-line transition-colors focus-within:border-primary">
+      <span className={`flex items-center gap-[10px] transition-colors focus-within:border-primary ${SHELLS[variant]}`}>
         {icon && (
           <span className="shrink-0 text-muted group-focus-within:text-primary">
             <Icon name={icon} size="md" />

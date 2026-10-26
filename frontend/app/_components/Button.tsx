@@ -6,6 +6,8 @@ const VARIANTS = {
   primary: "bg-primary text-white hover:bg-primary-ink disabled:hover:bg-primary",
   outline: "bg-surface text-ink border border-primary hover:bg-primary-tint",
   ghost: "bg-transparent text-muted hover:bg-canvas hover:text-ink",
+  // Neutral bordered control, for the toolbar's popover triggers.
+  subtle: "bg-surface text-ink border border-line hover:bg-canvas",
 } as const;
 
 // The kit draws plain buttons at 46px and the tab-sized controls at 40px.

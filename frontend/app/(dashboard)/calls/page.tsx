@@ -4,14 +4,15 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getCalls, exportCalls, getAgents, ensureSession, isUnauthorized, type Call, type Agent } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
-import Button from "@/app/_components/Button";
 import Card from "@/app/_components/Card";
+import DateFilter, { type Preset } from "@/app/_components/DateFilter";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
+import FilterMenu, { type SortBy, type SortDir } from "@/app/_components/FilterMenu";
 import Icon from "@/app/_components/Icon";
 import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
-import { SortableTh, Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
 import { formatDuration, formatTime } from "@/app/_components/format";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
@@ -19,18 +20,9 @@ const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
   value: d,
   label: d === "all" ? "All" : d[0].toUpperCase() + d.slice(1),
 }));
-type Preset = "today" | "week" | "month" | "all";
-const PRESET_OPTIONS: Segment<Preset>[] = [
-  { value: "today", label: "Today" },
-  { value: "week", label: "Week" },
-  { value: "month", label: "Month" },
-  { value: "all", label: "All" },
-];
 const TABLE_COLUMNS = 6;
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | "month" | null;
-type SortBy = "started_at" | "duration_sec";
-type SortDir = "asc" | "desc";
 
 export default function CallLog() {
   const [calls, setCalls] = useState<Call[]>([]);
@@ -120,14 +112,16 @@ export default function CallLog() {
     setRange(from, today, which);
   };
 
-  // Clicking the active column flips the direction; a new column starts descending.
-  const toggleSort = (column: SortBy) => {
-    if (column === sortBy) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortBy(column);
-      setSortDir("desc");
-    }
+  // Sorting is picked explicitly in the Filters panel now, so each control sets
+  // its own half. Page resets exactly as the old header toggle did; deliberately
+  // not routed through changeFilter, which would also clear exportMsg.
+  const changeSortField = (column: SortBy) => {
+    setSortBy(column);
+    setPage(1);
+  };
+
+  const changeSortDir = (dir: SortDir) => {
+    setSortDir(dir);
     setPage(1);
   };
 
@@ -190,6 +184,9 @@ export default function CallLog() {
   // there is no range at all, and nothing for a hand-picked range.
   const preset: Preset | null = quickRange ?? (!fromDate && !toDate ? "all" : null);
 
+  // Secondary filters tucked behind the Filters button.
+  const activeFilterCount = agentId === "all" ? 0 : 1;
+
   return (
     <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
       {/* Calls table */}
@@ -204,9 +201,9 @@ export default function CallLog() {
           />
         </div>
 
-        {/* Toolbar: search, agent, date range, presets, export */}
-        <div className="flex flex-wrap items-end gap-x-[20px] gap-y-[16px] px-gutter py-[20px]">
-          <Field icon="search" className="w-full sm:w-[220px]">
+        {/* Toolbar: search, date, filters, export */}
+        <div className="flex flex-wrap items-center gap-[12px] px-gutter py-[20px]">
+          <Field variant="boxed" icon="search" className="min-w-[180px] flex-1">
             <input
               type="search"
               value={searchInput}
@@ -217,71 +214,53 @@ export default function CallLog() {
             />
           </Field>
 
-          <Field label="Agent" className="w-[160px]" trailing={<Icon name="chevronDown" size="sm" />}>
-            <select
-              value={agentId}
-              onChange={(e) => {
-                const v = e.target.value;
-                changeFilter(() => setAgentId(v));
-              }}
-              className={`${fieldControlClass} cursor-pointer appearance-none`}
-            >
-              <option value="all">All agents</option>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-
-          <Field label="From" className="w-[150px]">
-            <input
-              type="date"
-              value={fromDate}
-              max={toDate || undefined}
-              onChange={(e) => {
-                const v = e.target.value;
-                changeFilter(() => {
-                  setFromDate(v);
-                  setQuickRange(null); // a hand-picked date is a custom range
-                });
-              }}
-              className={fieldControlClass}
-            />
-          </Field>
-
-          <Field label="To" className="w-[150px]">
-            <input
-              type="date"
-              value={toDate}
-              min={fromDate || undefined}
-              onChange={(e) => {
-                const v = e.target.value;
-                changeFilter(() => {
-                  setToDate(v);
-                  setQuickRange(null);
-                });
-              }}
-              className={fieldControlClass}
-            />
-          </Field>
-
-          <SegmentedControl
-            options={PRESET_OPTIONS}
-            value={preset}
-            onChange={(p) => (p === "all" ? setRange("", "") : toggleQuickRange(p))}
-            ariaLabel="Date range preset"
-            className="sm:ml-auto"
+          <DateFilter
+            preset={preset}
+            fromDate={fromDate}
+            toDate={toDate}
+            onSelectPreset={(p) => {
+              if (p === preset) return; // re-picking the active preset is a no-op, not a toggle-off
+              if (p === "all") setRange("", "");
+              else toggleQuickRange(p);
+            }}
+            onApplyCustom={(from, to) => setRange(from, to)}
           />
 
-          <Button onClick={handleExport} disabled={exporting}>
-            <Icon name="download" size="sm" />
-            {exporting ? "Exporting…" : "Export CSV"}
-          </Button>
+          <FilterMenu
+            agents={agents}
+            agentId={agentId}
+            activeCount={activeFilterCount}
+            onAgentChange={(v) => changeFilter(() => setAgentId(v))}
+            sortBy={sortBy}
+            sortDir={sortDir}
+            onSortFieldChange={changeSortField}
+            onSortDirChange={changeSortDir}
+            filtersActive={filtersActive}
+            onClearFilters={clearFilters}
+          />
+
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting}
+            title="Export CSV"
+            aria-label="Export CSV"
+            className="flex size-[40px] shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-canvas hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exporting ? (
+              <span className="size-[14px] animate-spin rounded-full border-2 border-muted border-t-transparent" />
+            ) : (
+              <Icon name="download" size="md" />
+            )}
+          </button>
+
+          {exportMsg && (
+            <p role="status" className="w-full text-small text-muted sm:w-auto sm:max-w-[260px]">
+              {exportMsg}
+            </p>
+          )}
         </div>
 
-        {exportMsg && <p className="px-gutter pb-[16px] text-body text-muted">{exportMsg}</p>}
 
         {/* Table */}
         {error ? (
@@ -295,18 +274,8 @@ export default function CallLog() {
                 <Th>Contact</Th>
                 <Th>Agent</Th>
                 <Th>Direction</Th>
-                <SortableTh
-                  label="Time"
-                  active={sortBy === "started_at"}
-                  direction={sortBy === "started_at" ? sortDir : "desc"}
-                  onSort={() => toggleSort("started_at")}
-                />
-                <SortableTh
-                  label="Duration"
-                  active={sortBy === "duration_sec"}
-                  direction={sortBy === "duration_sec" ? sortDir : "desc"}
-                  onSort={() => toggleSort("duration_sec")}
-                />
+                <Th>Time</Th>
+                <Th>Duration</Th>
                 <Th>Recording</Th>
               </THead>
               {loading ? (
