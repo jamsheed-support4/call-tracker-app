@@ -3,6 +3,9 @@
 import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { isTooManyAttempts, login, wasSessionExpired } from "@/lib/api";
+import Button from "@/app/_components/Button";
+import Card from "@/app/_components/Card";
+import Field, { fieldControlClass } from "@/app/_components/Field";
 
 const noSubscribe = () => () => {}; // the flag only changes across page loads
 
@@ -38,57 +41,63 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-sm rounded-2xl bg-white p-8 ring-1 ring-slate-200"
-      >
-        <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-          Call Tracker
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">Sign in to continue</p>
-
-        {expired && (
-          <p
-            role="status"
-            className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-200"
+    <div className="flex min-h-screen items-center justify-center px-4 py-gutter">
+      <Card className="w-full max-w-[400px] p-gutter">
+        <form onSubmit={handleSubmit}>
+          {/* Same mark as the sidebar rail, scaled up. */}
+          <span
+            aria-hidden="true"
+            className="flex size-[52px] items-center justify-center rounded-chip bg-primary text-h3 text-white"
           >
-            Your session expired, please log in again.
-          </p>
-        )}
+            C
+          </span>
+          <h1 className="mt-[20px] text-h3 text-ink">Call Tracker</h1>
+          <p className="text-body text-muted">Sign in to continue</p>
 
-        <label className="mt-6 block text-sm font-medium text-slate-700">
-          Email
-        </label>
-        <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          required
-          className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-100"
-        />
+          {expired && (
+            <p
+              role="status"
+              className="mt-[16px] rounded-control bg-warning-tint px-[16px] py-[10px] text-body text-warning-ink"
+            >
+              Your session expired, please log in again.
+            </p>
+          )}
 
-        <label className="mt-4 block text-sm font-medium text-slate-700">
-          Password
-        </label>
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-          className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-100"
-        />
+          <div className="mt-[24px] flex flex-col gap-[20px]">
+            <Field label="Email">
+              <input
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                className={fieldControlClass}
+              />
+            </Field>
 
-        {error && <p className="mt-3 text-sm text-red-500">{error}</p>}
+            <Field label="Password">
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                className={fieldControlClass}
+              />
+            </Field>
+          </div>
 
-        <button
-          type="submit"
-          disabled={loading}
-          className="mt-6 w-full rounded-lg bg-slate-900 py-2.5 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
-        >
-          {loading ? "Signing in…" : "Sign in"}
-        </button>
-      </form>
+          {error && (
+            <p className="mt-[16px] rounded-control bg-danger-tint px-[16px] py-[10px] text-body text-danger-ink">
+              {error}
+            </p>
+          )}
+
+          <Button type="submit" disabled={loading} className="mt-[24px] w-full">
+            {loading ? "Signing in…" : "Sign in"}
+          </Button>
+        </form>
+      </Card>
     </div>
   );
 }
