@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { changePassword, isUnauthorized } from "@/lib/api";
+import Icon from "./Icon";
 
 const MIN_LENGTH = 8;
 
@@ -69,9 +70,11 @@ export default function ChangePasswordButton() {
     <>
       <button
         onClick={() => setOpen(true)}
-        className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+        title="Change password"
+        aria-label="Change password"
+        className="flex size-[36px] items-center justify-center rounded-chip bg-subtle text-muted transition-colors hover:text-ink"
       >
-        Change password
+        <Icon name="key" size="sm" />
       </button>
 
       {open && (

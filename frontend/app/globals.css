@@ -1,26 +1,76 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* Design tokens from the CRM UI Kit Figma ("1. UI Kit" page).
+   Colours and the type scale come straight from the kit's variables; the
+   radii and the shell measurements come from the "3. Dashboard / 02" frame. */
+@theme {
+  /* Text */
+  --color-ink: #1c1d21; /* primary text */
+  --color-muted: #8181a5; /* secondary text + resting icons */
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  /* Surfaces */
+  --color-canvas: #f5f5fa; /* page background, table header rows */
+  --color-surface: #ffffff; /* cards */
+  --color-subtle: #f0f0f3; /* top-bar icon tiles */
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  /* Lines */
+  --color-line: #ececf2; /* card + control borders */
+  --color-line-soft: #f0f0f3; /* dividers inside cards */
+
+  /* Brand */
+  --color-primary: #5e81f4;
+  --color-primary-tint: #eff2fe; /* primary at 10% over white */
+
+  /* Status, each with the kit's 10%-over-white tint for badges and icon tiles */
+  --color-success: #7ce7ac;
+  --color-success-tint: #f3fdf7;
+  --color-warning: #f4be5e;
+  --color-warning-tint: #fef9ef;
+  --color-danger: #ff808b;
+  --color-danger-tint: #fff2f3;
+  --color-accent: #9698d6;
+  --color-accent-tint: #f5f5fb;
+  --color-muted-tint: #f2f2f6;
+
+  /* Type — Lato throughout */
+  --font-sans: var(--font-lato), ui-sans-serif, system-ui, sans-serif;
+
+  --text-h1: 32px;
+  --text-h1--line-height: 42px;
+  --text-h1--font-weight: 700;
+  --text-h2: 26px;
+  --text-h2--line-height: 38px;
+  --text-h2--font-weight: 700;
+  --text-h3: 20px;
+  --text-h3--line-height: 32px;
+  --text-h3--font-weight: 700;
+  --text-h4: 18px;
+  --text-h4--line-height: 27px;
+  --text-h4--font-weight: 700;
+  --text-h5: 16px;
+  --text-h5--line-height: 24px;
+  --text-h5--font-weight: 700;
+  --text-body: 14px;
+  --text-body--line-height: 21px;
+  --text-small: 12px;
+  --text-small--line-height: 18px;
+
+  /* Radii */
+  --radius-card: 12px; /* panels */
+  --radius-tile: 10px; /* counter cards */
+  --radius-control: 8px; /* buttons, tabs, icon tiles */
+  --radius-chip: 6px; /* small icon buttons */
+
+  /* Shell measurements */
+  --spacing-rail: 84px; /* icon-only sidebar width */
+  --spacing-topbar: 84px; /* top bar height */
+  --spacing-gutter: 28px; /* content padding and the gap between sections */
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }

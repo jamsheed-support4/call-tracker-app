@@ -2,9 +2,8 @@
 import { useRouter } from "next/navigation";
 
 import { useEffect, useState } from "react";
-import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, clearToken, ensureSession, isUnauthorized, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
+import { getCalls, exportCalls, getStats, getStatsSummary, getAgents, ensureSession, isUnauthorized, type Call, type Stat, type Agent, type StatsSummary } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
-import ChangePasswordButton from "@/app/_components/ChangePasswordButton";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | "month" | null;
@@ -170,38 +169,8 @@ export default function Dashboard() {
   const totalMinutes = stats.reduce((sum, s) => sum + s.total_minutes, 0);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto max-w-6xl px-6 py-10">
-        {/* Header */}
-        <header className="mb-8">
-          <h1 className="text-2xl font-semibold tracking-tight">Call Tracker</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Sales team call activity
-          </p>
-          <button
-  onClick={() => { clearToken(); router.push("/login"); }}
-  className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
->
-  Sign out
-</button>
-
-<ChangePasswordButton />
-
-<button
-  onClick={() => router.push("/agents")}
-  className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
->
-  Agents
-</button>
-
-<button
-  onClick={() => router.push("/health")}
-  className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
->
-  Health
-</button>
-        </header>
-        
+    <div>
+      <div className="mx-auto max-w-[1153px]">
 
         {/* Summary cards */}
         <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

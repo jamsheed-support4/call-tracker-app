@@ -112,8 +112,8 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
 
   if (!agentLoading && !agent && !error) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900">
-        <div className="mx-auto max-w-6xl px-6 py-10">
+      <div>
+        <div className="mx-auto max-w-[1153px]">
           <BackLink onClick={() => router.push("/agents")} />
           <div className="mt-8 rounded-xl bg-white p-10 text-center text-sm text-slate-400 ring-1 ring-slate-200">
             Agent not found.
@@ -124,8 +124,8 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto max-w-6xl px-6 py-10">
+    <div>
+      <div className="mx-auto max-w-[1153px]">
         {/* Header */}
         <header className="mb-8 flex items-start justify-between gap-4">
           <div>

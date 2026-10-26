@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { getAgents, createAgent, updateAgent, deleteAgent, ensureSession, isUnauthorized, type Agent } from "@/lib/api";
 
 export default function AgentsPage() {
-  const router = useRouter();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -127,20 +125,8 @@ export default function AgentsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto max-w-4xl px-6 py-10">
-        <header className="mb-8 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Agents</h1>
-            <p className="mt-1 text-sm text-slate-500">Manage sales team accounts</p>
-          </div>
-          <button
-            onClick={() => router.push("/")}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-          >
-            ← Back to calls
-          </button>
-        </header>
+    <div>
+      <div className="mx-auto max-w-[1153px]">
 
         {/* Add agent form */}
         <form onSubmit={handleAdd} className="mb-8 rounded-xl bg-white p-6 ring-1 ring-slate-200">

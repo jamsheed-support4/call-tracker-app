@@ -56,20 +56,8 @@ export default function HealthPage() {
   const days = report?.days ?? 7;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <div className="mx-auto max-w-5xl px-6 py-10">
-        <header className="mb-8 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Health</h1>
-            <p className="mt-1 text-sm text-slate-500">Recording gaps and phone sync status, active agents</p>
-          </div>
-          <button
-            onClick={() => router.push("/")}
-            className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-          >
-            ← Back to calls
-          </button>
-        </header>
+    <div>
+      <div className="mx-auto max-w-[1153px]">
 
         {report && agents.length > 0 && <Summary agents={agents} />}
 
