@@ -73,9 +73,17 @@ export function EmptyState({
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorState({
+  message,
+  onRetry,
+  title = "Couldn't load calls",
+}: {
+  message: string;
+  onRetry?: () => void;
+  title?: string;
+}) {
   return (
-    <StatePanel icon="close" title="Couldn't load calls">
+    <StatePanel icon="close" title={title}>
       <p className="text-danger-ink">{message}</p>
       {onRetry && (
         <Button variant="outline" size="sm" className="mt-[16px]" onClick={onRetry}>

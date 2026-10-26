@@ -3,6 +3,16 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { getAgents, createAgent, updateAgent, deleteAgent, ensureSession, isUnauthorized, type Agent } from "@/lib/api";
+import Badge from "@/app/_components/Badge";
+import Button from "@/app/_components/Button";
+import Card from "@/app/_components/Card";
+import Field, { fieldControlClass } from "@/app/_components/Field";
+import Icon, { type IconName } from "@/app/_components/Icon";
+import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { LoadingRows, StatePanel } from "@/app/_components/TableState";
+import { formatCount } from "@/app/_components/format";
+
+const TABLE_COLUMNS = 4;
 
 export default function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -125,178 +135,246 @@ export default function AgentsPage() {
   }
 
   return (
-    <div>
-      <div className="mx-auto max-w-[1153px]">
-
-        {/* Add agent form */}
-        <form onSubmit={handleAdd} className="mb-8 rounded-xl bg-white p-6 ring-1 ring-slate-200">
-          <h2 className="mb-4 text-sm font-semibold text-slate-700">Add new agent</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input
-              placeholder="Name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
-            />
-            <input
-              type="email"
-              placeholder="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
-            />
-            <input
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
-            />
-          </div>
-          {error && <p className="mt-3 text-sm text-red-500">{error}</p>}
-          {success && <p className="mt-3 text-sm text-emerald-600">{success}</p>}
-          <button
-            type="submit"
-            disabled={saving}
-            className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {saving ? "Creating…" : "Add agent"}
-          </button>
-        </form>
-
-        {/* Edit agent form */}
-        {editing && (
-          <form onSubmit={handleEdit} className="mb-8 rounded-xl bg-white p-6 ring-1 ring-slate-200">
-            <h2 className="mb-4 text-sm font-semibold text-slate-700">Edit agent</h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
+      {/* Add agent */}
+      <Card className="p-gutter">
+        <h2 className="text-h5 text-ink">Add new agent</h2>
+        <form onSubmit={handleAdd}>
+          <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-3">
+            <Field label="Name">
               <input
-                placeholder="Name"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
+                placeholder="Full name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
                 required
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+                className={fieldControlClass}
               />
+            </Field>
+            <Field label="Email">
               <input
                 type="email"
-                placeholder="Email"
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
+                placeholder="name@company.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+                className={fieldControlClass}
               />
+            </Field>
+            <Field label="Password">
               <input
-                placeholder="New password (blank = keep current)"
-                value={editPassword}
-                onChange={(e) => setEditPassword(e.target.value)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+                placeholder="Initial password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                className={fieldControlClass}
               />
+            </Field>
+          </div>
+          {error && <Notice tone="danger">{error}</Notice>}
+          {success && <Notice tone="success">{success}</Notice>}
+          <Button type="submit" disabled={saving} className="mt-[20px]">
+            <Icon name="agents" size="sm" />
+            {saving ? "Creating…" : "Add agent"}
+          </Button>
+        </form>
+      </Card>
+
+      {/* Edit agent */}
+      {editing && (
+        <Card className="p-gutter">
+          <h2 className="text-h5 text-ink">Edit agent</h2>
+          <form onSubmit={handleEdit}>
+            <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-3">
+              <Field label="Name">
+                <input
+                  placeholder="Full name"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  required
+                  className={fieldControlClass}
+                />
+              </Field>
+              <Field label="Email">
+                <input
+                  type="email"
+                  placeholder="name@company.com"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  required
+                  className={fieldControlClass}
+                />
+              </Field>
+              <Field label="New password">
+                <input
+                  placeholder="Blank = keep current"
+                  value={editPassword}
+                  onChange={(e) => setEditPassword(e.target.value)}
+                  className={fieldControlClass}
+                />
+              </Field>
             </div>
-            {editError && <p className="mt-3 text-sm text-red-500">{editError}</p>}
-            <div className="mt-4 flex gap-2">
-              <button
-                type="submit"
-                disabled={editSaving}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
+            {editError && <Notice tone="danger">{editError}</Notice>}
+            <div className="mt-[20px] flex flex-wrap gap-[12px]">
+              <Button type="submit" disabled={editSaving}>
                 {editSaving ? "Saving…" : "Save changes"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-              >
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setEditing(null)}>
                 Cancel
-              </button>
+              </Button>
             </div>
           </form>
-        )}
+        </Card>
+      )}
 
-        {listError && <p className="mb-3 text-sm text-red-500">{listError}</p>}
-        {listSuccess && <p className="mb-3 text-sm text-emerald-600">{listSuccess}</p>}
-
-        {/* Agents list */}
-        <div className="overflow-hidden rounded-xl bg-white ring-1 ring-slate-200">
-          {loading ? (
-            <div className="p-10 text-center text-sm text-slate-400">Loading…</div>
-          ) : agents.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-400">No agents yet. Add one above.</div>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-left text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-5 py-3 font-medium">Name</th>
-                  <th className="px-5 py-3 font-medium">Email</th>
-                  <th className="px-5 py-3 font-medium">Status</th>
-                  <th className="px-5 py-3 font-medium">Call count</th>
-                  <th className="px-5 py-3 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agents.map((a) => (
-                  <tr key={a.id} className="border-b border-slate-50 last:border-0">
-                    <td className="px-5 py-3 font-medium">{a.name}</td>
-                    <td className="px-5 py-3 text-slate-600">{a.email}</td>
-                    <td className="px-5 py-3">
-                      <span
-                        className={
-                          a.is_active
-                            ? "rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
-                            : "rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500"
-                        }
-                      >
-                        {a.is_active ? "Active" : "Disabled"}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3 text-slate-600">{a.call_count}</td>
-                    <td className="px-5 py-3">
-                      <div className="flex justify-end gap-2">
-                        <Link
-                          href={`/agents/${a.id}`}
-                          className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-                        >
-                          View
-                        </Link>
-                        <button
-                          onClick={() => startEdit(a)}
-                          disabled={busyId === a.id}
-                          className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-50"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          onClick={() => handleToggle(a)}
-                          disabled={busyId === a.id}
-                          className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-50"
-                        >
-                          {a.is_active ? "Disable" : "Enable"}
-                        </button>
-                        {a.call_count === 0 ? (
-                          <button
-                            onClick={() => handleDelete(a)}
-                            disabled={busyId === a.id}
-                            className="rounded-lg px-2.5 py-1 text-xs font-medium text-red-600 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
-                          >
-                            Delete
-                          </button>
-                        ) : (
-                          <span
-                            title="Disable instead — this agent has calls"
-                            className="px-2.5 py-1 text-xs text-slate-400"
-                          >
-                            Has calls
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* Agents */}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
+          <h2 className="text-h4 text-ink">Agents</h2>
+          {!loading && agents.length > 0 && (
+            <span className="text-body text-muted">
+              {formatCount(agents.length)} {agents.length === 1 ? "agent" : "agents"}
+            </span>
           )}
         </div>
-      </div>
+
+        {(listError || listSuccess) && (
+          <div className="px-gutter pt-[16px]">
+            {listError && <Notice tone="danger">{listError}</Notice>}
+            {listSuccess && <Notice tone="success">{listSuccess}</Notice>}
+          </div>
+        )}
+
+        <div className="mt-[20px] overflow-x-auto">
+          {!loading && agents.length === 0 ? (
+            <StatePanel icon="agents" title="No agents yet">
+              <p>Add one with the form above to start collecting calls from their phone.</p>
+            </StatePanel>
+          ) : (
+            <Table>
+              <THead>
+                <Th>Agent</Th>
+                <Th>Status</Th>
+                <Th>Call count</Th>
+                <Th className="text-right">Actions</Th>
+              </THead>
+              {loading ? (
+                <LoadingRows columns={TABLE_COLUMNS} />
+              ) : (
+                <TBody>
+                  {agents.map((a) => (
+                    <Tr key={a.id}>
+                      <Td>
+                        <Stacked primary={a.name} secondary={a.email} />
+                      </Td>
+                      <Td>
+                        <Badge tone={a.is_active ? "success" : "muted"}>
+                          {a.is_active ? "Active" : "Disabled"}
+                        </Badge>
+                      </Td>
+                      <Td className="text-muted">{formatCount(a.call_count)}</Td>
+                      <Td>
+                        <div className="flex justify-end gap-[6px]">
+                          <IconLink href={`/agents/${a.id}`} icon="view" label={`View ${a.name}`} />
+                          <IconAction
+                            icon="edit"
+                            label={`Edit ${a.name}`}
+                            disabled={busyId === a.id}
+                            onClick={() => startEdit(a)}
+                          />
+                          <IconAction
+                            icon={a.is_active ? "toggleOn" : "toggleOff"}
+                            label={`${a.is_active ? "Disable" : "Enable"} ${a.name}`}
+                            disabled={busyId === a.id}
+                            onClick={() => handleToggle(a)}
+                          />
+                          {a.call_count === 0 ? (
+                            <IconAction
+                              icon="trash"
+                              label={`Delete ${a.name}`}
+                              tone="danger"
+                              disabled={busyId === a.id}
+                              onClick={() => handleDelete(a)}
+                            />
+                          ) : (
+                            <span
+                              title="Disable instead — this agent has calls"
+                              className="flex h-[36px] items-center px-[8px] text-small text-muted"
+                            >
+                              Has calls
+                            </span>
+                          )}
+                        </div>
+                      </Td>
+                    </Tr>
+                  ))}
+                </TBody>
+              )}
+            </Table>
+          )}
+        </div>
+      </Card>
     </div>
+  );
+}
+
+// Inline form/row feedback, in the kit's tinted-strip style.
+function Notice({ tone, children }: { tone: "danger" | "success"; children: React.ReactNode }) {
+  return (
+    <p
+      role="status"
+      className={`mt-[16px] rounded-control px-[16px] py-[10px] text-body ${
+        tone === "danger" ? "bg-danger-tint text-danger-ink" : "bg-success-tint text-success-ink"
+      }`}
+    >
+      {children}
+    </p>
+  );
+}
+
+const ICON_BUTTON =
+  "flex size-[36px] shrink-0 items-center justify-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+
+// Row actions lose their text labels, so each carries a title and aria-label.
+function IconAction({
+  icon,
+  label,
+  onClick,
+  disabled,
+  tone = "muted",
+}: {
+  icon: IconName;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  tone?: "muted" | "danger";
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      className={`${ICON_BUTTON} ${
+        tone === "danger"
+          ? "text-danger-ink hover:bg-danger-tint"
+          : "text-muted hover:bg-muted-tint hover:text-ink"
+      }`}
+    >
+      <Icon name={icon} size="md" />
+    </button>
+  );
+}
+
+function IconLink({ href, icon, label }: { href: string; icon: IconName; label: string }) {
+  return (
+    <Link
+      href={href}
+      title={label}
+      aria-label={label}
+      className={`${ICON_BUTTON} text-muted hover:bg-muted-tint hover:text-ink`}
+    >
+      <Icon name={icon} size="md" />
+    </Link>
   );
 }

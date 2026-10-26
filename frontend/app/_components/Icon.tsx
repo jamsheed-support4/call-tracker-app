@@ -3,6 +3,8 @@ import {
   LiaAngleDownSolid,
   LiaAngleLeftSolid,
   LiaDownloadSolid,
+  LiaEditSolid,
+  LiaEyeSolid,
   LiaHeartbeatSolid,
   LiaKeySolid,
   LiaPauseSolid,
@@ -11,6 +13,9 @@ import {
   LiaSearchSolid,
   LiaSignOutAltSolid,
   LiaTimesSolid,
+  LiaToggleOffSolid,
+  LiaToggleOnSolid,
+  LiaTrashAltSolid,
   LiaUsersSolid,
 } from "react-icons/lia";
 
@@ -29,6 +34,11 @@ const ICONS = {
   key: LiaKeySolid,
   signOut: LiaSignOutAltSolid,
   close: LiaTimesSolid,
+  view: LiaEyeSolid,
+  edit: LiaEditSolid,
+  toggleOn: LiaToggleOnSolid,
+  toggleOff: LiaToggleOffSolid,
+  trash: LiaTrashAltSolid,
 } satisfies Record<string, IconType>;
 
 export type IconName = keyof typeof ICONS;
