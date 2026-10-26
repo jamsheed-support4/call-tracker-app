@@ -12,6 +12,7 @@ import {
   LiaPlaySolid,
   LiaSearchSolid,
   LiaSignOutAltSolid,
+  LiaThLargeSolid,
   LiaTimesSolid,
   LiaToggleOffSolid,
   LiaToggleOnSolid,
@@ -22,6 +23,7 @@ import {
 // The kit draws every icon from Line Awesome, so the whole app pulls from the
 // `lia` set through this one map — pages name an icon, never an import.
 const ICONS = {
+  dashboard: LiaThLargeSolid,
   calls: LiaPhoneSolid,
   agents: LiaUsersSolid,
   health: LiaHeartbeatSolid,

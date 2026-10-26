@@ -9,7 +9,8 @@ export type NavItem = {
 
 // The sidebar rail, top to bottom.
 export const NAV_ITEMS: NavItem[] = [
-  { href: "/", label: "Calls", icon: "calls", subtitle: "Sales team call activity" },
+  { href: "/", label: "Dashboard", icon: "dashboard", subtitle: "Call activity at a glance" },
+  { href: "/calls", label: "Calls", icon: "calls", subtitle: "Sales team call activity" },
   { href: "/agents", label: "Agents", icon: "agents", subtitle: "Manage sales team accounts" },
   {
     href: "/health",
