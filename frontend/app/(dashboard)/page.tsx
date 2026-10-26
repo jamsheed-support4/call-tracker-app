@@ -10,6 +10,7 @@ import Card from "@/app/_components/Card";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
 import Icon from "@/app/_components/Icon";
+import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
 import StatCard from "@/app/_components/StatCard";
 import { SortableTh, Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
@@ -53,6 +54,7 @@ export default function Dashboard() {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetch below
 
     const router = useRouter();
 
@@ -184,9 +186,8 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [direction, agentId, search, fromDate, toDate, page, sortBy, sortDir, router]);
+  }, [direction, agentId, search, fromDate, toDate, page, sortBy, sortDir, retry, router]);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const totalCalls = stats.reduce((sum, s) => sum + s.total_calls, 0);
   const totalMinutes = stats.reduce((sum, s) => sum + s.total_minutes, 0);
@@ -342,9 +343,7 @@ export default function Dashboard() {
 
         {/* Table */}
         {error ? (
-          // The fetch lives in an effect keyed on the filters, so a reload is
-          // the honest retry here.
-          <ErrorState message={error} onRetry={() => window.location.reload()} />
+          <ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} />
         ) : !loading && calls.length === 0 ? (
           <EmptyState filtered={filtersActive} onClear={filtersActive ? clearFilters : undefined} />
         ) : (
@@ -396,33 +395,13 @@ export default function Dashboard() {
 
         {/* Footer: total + pagination */}
         {!error && total > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter py-[20px]">
-            <p className="text-body text-muted">
-              {formatCount((page - 1) * PAGE_SIZE + 1)}–{formatCount(Math.min(page * PAGE_SIZE, total))} of{" "}
-              {formatCount(total)} calls
-            </p>
-            <div className="flex items-center gap-[12px]">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setPage((p) => p - 1)}
-                disabled={loading || page <= 1}
-              >
-                Previous
-              </Button>
-              <span className="text-body text-muted">
-                Page {page} of {totalPages}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setPage((p) => p + 1)}
-                disabled={loading || page >= totalPages}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            busy={loading}
+            onChange={setPage}
+          />
         )}
       </Card>
     </div>

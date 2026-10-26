@@ -27,8 +27,8 @@ export function LoadingRows({ columns, rows = 6 }: { columns: number; rows?: num
 }
 
 // Shared frame for the empty and error states, so both sit the same way
-// inside the table card.
-function Panel({
+// inside the table card. Exported for one-off panels like "Agent not found".
+export function StatePanel({
   icon,
   title,
   children,
@@ -56,7 +56,7 @@ export function EmptyState({
   onClear?: () => void;
 }) {
   return (
-    <Panel icon="calls" title={filtered ? "No calls match these filters" : "No calls yet"}>
+    <StatePanel icon="calls" title={filtered ? "No calls match these filters" : "No calls yet"}>
       {filtered ? (
         <>
           <p>Try a wider date range, a different direction, or clear the search.</p>
@@ -69,19 +69,19 @@ export function EmptyState({
       ) : (
         <p>Calls appear here once an agent&apos;s phone syncs for the first time.</p>
       )}
-    </Panel>
+    </StatePanel>
   );
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <Panel icon="close" title="Couldn't load calls">
+    <StatePanel icon="close" title="Couldn't load calls">
       <p className="text-danger-ink">{message}</p>
       {onRetry && (
         <Button variant="outline" size="sm" className="mt-[16px]" onClick={onRetry}>
           Try again
         </Button>
       )}
-    </Panel>
+    </StatePanel>
   );
 }

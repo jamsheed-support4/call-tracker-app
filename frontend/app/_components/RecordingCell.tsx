@@ -1,17 +1,17 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { getRecordingBlob, isUnauthorized, type Call } from "@/lib/api";
+import Badge from "./Badge";
+import Icon from "./Icon";
 
 // The <audio> currently playing across every row, so starting one pauses the other.
 let nowPlaying: HTMLAudioElement | null = null;
 
 export default function RecordingCell({ call }: { call: Call }) {
   if (call.recording_status === "not_needed")
-    return <span className="text-xs text-slate-400">—</span>;
-  if (call.recording_status === "not_found")
-    return <span className="text-xs text-red-500">Not found</span>;
-  if (call.recording_status !== "uploaded")
-    return <span className="text-xs text-amber-600">Pending</span>;
+    return <span className="text-body text-muted">—</span>;
+  if (call.recording_status === "not_found") return <Badge tone="danger">Not found</Badge>;
+  if (call.recording_status !== "uploaded") return <Badge tone="warning">Pending</Badge>;
   return <RecordingPlayer call={call} />;
 }
 
@@ -112,7 +112,7 @@ function RecordingPlayer({ call }: { call: Call }) {
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-[8px]">
       <audio
         ref={audioRef}
         preload="none"
@@ -148,10 +148,15 @@ function RecordingPlayer({ call }: { call: Call }) {
       <button
         onClick={togglePlay}
         disabled={fetching !== null}
+        title={playing ? "Pause recording" : "Play recording"}
         aria-label={playing ? "Pause recording" : "Play recording"}
-        className="min-w-[4.5rem] rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+        className="flex size-[36px] shrink-0 items-center justify-center rounded-control bg-primary-tint text-primary-ink transition-colors hover:bg-primary hover:text-white disabled:opacity-50 disabled:hover:bg-primary-tint disabled:hover:text-primary-ink"
       >
-        {fetching === "play" ? "Loading…" : playing ? "❚❚ Pause" : "▶ Play"}
+        {fetching === "play" ? (
+          <span className="size-[14px] animate-spin rounded-full border-2 border-primary-ink border-t-transparent" />
+        ) : (
+          <Icon name={playing ? "pause" : "play"} size="md" />
+        )}
       </button>
       {loaded && (
         <>
@@ -163,7 +168,7 @@ function RecordingPlayer({ call }: { call: Call }) {
               setElapsed(t);
             }}
           />
-          <span className="whitespace-nowrap text-xs tabular-nums text-slate-400">
+          <span className="whitespace-nowrap text-small tabular-nums text-muted">
             {formatClock(elapsed)} / {formatClock(duration)}
           </span>
         </>
@@ -173,16 +178,20 @@ function RecordingPlayer({ call }: { call: Call }) {
         disabled={fetching !== null}
         title="Download recording"
         aria-label="Download recording"
-        className="rounded-full px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-50"
+        className="flex size-[36px] shrink-0 items-center justify-center rounded-control bg-muted-tint text-muted-ink transition-colors hover:text-ink disabled:opacity-50"
       >
-        {fetching === "download" ? "…" : "↓"}
+        {fetching === "download" ? (
+          <span className="size-[14px] animate-spin rounded-full border-2 border-muted-ink border-t-transparent" />
+        ) : (
+          <Icon name="download" size="md" />
+        )}
       </button>
-      {error && <span className="text-xs text-red-500">{error}</span>}
+      {error && <span className="text-small text-danger-ink">{error}</span>}
     </div>
   );
 }
 
-// Thin slate track that fills as it plays; click or drag anywhere to seek.
+// Thin track that fills as it plays; click or drag anywhere to seek.
 function SeekBar({ value, max, onSeek }: { value: number; max: number; onSeek: (t: number) => void }) {
   const pct = max > 0 ? (value / max) * 100 : 0;
   return (
@@ -196,12 +205,14 @@ function SeekBar({ value, max, onSeek }: { value: number; max: number; onSeek: (
       onChange={(e) => onSeek(Number(e.target.value))}
       aria-label="Seek recording"
       aria-valuetext={`${formatClock(value)} of ${formatClock(max)}`}
-      // Filled part is a gradient on the track itself (slate-900 over slate-200).
-      style={{ background: `linear-gradient(to right, #0f172a ${pct}%, #e2e8f0 ${pct}%)` }}
-      className="h-1 w-32 cursor-pointer appearance-none rounded-full disabled:cursor-default disabled:opacity-50
-        [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-slate-900
+      // Filled part is a gradient on the track itself (primary over the hairline).
+      style={{
+        background: `linear-gradient(to right, var(--color-primary) ${pct}%, var(--color-line) ${pct}%)`,
+      }}
+      className="h-[4px] w-32 cursor-pointer appearance-none rounded-full disabled:cursor-default disabled:opacity-50
+        [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-primary
         [&::-moz-range-track]:bg-transparent
-        [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-slate-900"
+        [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary"
     />
   );
 }

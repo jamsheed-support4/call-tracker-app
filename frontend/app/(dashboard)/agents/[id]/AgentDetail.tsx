@@ -4,9 +4,33 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getCalls, getStats, getAgents, ensureSession, isUnauthorized, type Call, type Stat, type Agent } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
+import Badge from "@/app/_components/Badge";
+import Button from "@/app/_components/Button";
+import Card from "@/app/_components/Card";
+import DirectionBadge from "@/app/_components/DirectionBadge";
+import Field, { fieldControlClass } from "@/app/_components/Field";
+import Icon from "@/app/_components/Icon";
+import Pagination from "@/app/_components/Pagination";
+import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
+import StatCard from "@/app/_components/StatCard";
+import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { EmptyState, ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
+import { formatCount, formatDuration, formatTime } from "@/app/_components/format";
 
-const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"];
+const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
+const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
+  value: d,
+  label: d === "all" ? "All" : d[0].toUpperCase() + d.slice(1),
+}));
+// This page's quick ranges are today and week only; "all" clears the range.
+type Preset = "today" | "week" | "all";
+const PRESET_OPTIONS: Segment<Preset>[] = [
+  { value: "today", label: "Today" },
+  { value: "week", label: "Week" },
+  { value: "all", label: "All" },
+];
 const PAGE_SIZE = 50;
+const TABLE_COLUMNS = 5;
 type QuickRange = "today" | "week" | null;
 
 export default function AgentDetail({ agentId }: { agentId: string }) {
@@ -27,6 +51,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetches below
 
   const handleError = (e: Error, show: (msg: string) => void) => {
     if (!isUnauthorized(e)) show(e.message); // 401 → the API layer is already redirecting
@@ -74,7 +99,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
       })
       .catch((e) => handleError(e, setError))
       .finally(() => setAgentLoading(false));
-  }, [agentId, router]);
+  }, [agentId, retry, router]);
 
   // This agent's calls, with the same filters/pagination as the main dashboard.
   useEffect(() => {
@@ -105,224 +130,207 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [agentId, direction, search, fromDate, toDate, page, router]);
+  }, [agentId, direction, search, fromDate, toDate, page, retry, router]);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const filtersActive = direction !== "all" || !!search || !!fromDate || !!toDate;
+
+  // Back to an unfiltered view, from the empty state.
+  const clearFilters = () =>
+    changeFilter(() => {
+      setDirection("all");
+      setSearchInput(""); // cleared together, so the debounce effect has nothing to re-query
+      setSearch("");
+      setFromDate("");
+      setToDate("");
+      setQuickRange(null);
+    });
+
+  // Which preset tab reads as selected: the one that set the range, "all" when
+  // there is no range at all, and nothing for a hand-picked range.
+  const preset: Preset | null = quickRange ?? (!fromDate && !toDate ? "all" : null);
+
+  const backToAgents = (
+    <Button variant="ghost" size="sm" onClick={() => router.push("/agents")}>
+      <Icon name="back" size="sm" />
+      Back to agents
+    </Button>
+  );
 
   if (!agentLoading && !agent && !error) {
     return (
-      <div>
-        <div className="mx-auto max-w-[1153px]">
-          <BackLink onClick={() => router.push("/agents")} />
-          <div className="mt-8 rounded-xl bg-white p-10 text-center text-sm text-slate-400 ring-1 ring-slate-200">
-            Agent not found.
-          </div>
-        </div>
+      <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
+        <div className="flex justify-start">{backToAgents}</div>
+        <Card>
+          <StatePanel icon="agents" title="Agent not found">
+            <p>This agent may have been deleted. Pick another from the agents list.</p>
+          </StatePanel>
+        </Card>
       </div>
     );
   }
 
   return (
-    <div>
-      <div className="mx-auto max-w-[1153px]">
-        {/* Header */}
-        <header className="mb-8 flex items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-2xl font-semibold tracking-tight">{agent?.name ?? (agentLoading ? "Loading…" : "—")}</h1>
-              {agent && (
-                <span
-                  className={
-                    agent.is_active
-                      ? "rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
-                      : "rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-500"
-                  }
-                >
-                  {agent.is_active ? "Active" : "Disabled"}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-sm text-slate-500">{agent?.email ?? " "}</p>
-          </div>
-          <BackLink onClick={() => router.push("/agents")} />
-        </header>
-
-        {/* Summary cards */}
-        <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <StatCard label="Total calls" value={(stat?.total_calls ?? 0).toString()} />
-          <StatCard label="Total talk time" value={`${(stat?.total_minutes ?? 0).toFixed(0)} min`} />
-          <StatCard label={filtersActive ? "Matching filters" : "Calls listed"} value={loading ? "…" : total.toString()} />
-        </div>
-
-        {/* Filter */}
-        <div className="mb-4 flex items-center gap-2">
-          {DIRECTIONS.map((d) => (
-            <button
-              key={d}
-              onClick={() => changeFilter(() => setDirection(d))}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium capitalize transition ${
-                direction === d
-                  ? "bg-slate-900 text-white"
-                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-              }`}
-            >
-              {d}
-            </button>
-          ))}
-        </div>
-
-        {/* Search + date range */}
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search name or number…"
-            className="w-full rounded-full bg-white px-4 py-1.5 text-sm text-slate-700 ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-slate-400 sm:w-64"
-          />
-
-          <div className="flex items-center gap-2 sm:ml-auto">
-            <RangeButton label="Today" active={quickRange === "today"} onClick={() => toggleQuickRange("today")} />
-            <RangeButton label="This week" active={quickRange === "week"} onClick={() => toggleQuickRange("week")} />
-            <label className="flex items-center gap-1.5 text-sm text-slate-500">
-              From
-              <input
-                type="date"
-                value={fromDate}
-                max={toDate || undefined}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  changeFilter(() => {
-                    setFromDate(v);
-                    setQuickRange(null); // a hand-picked date is a custom range
-                  });
-                }}
-                className="rounded-full bg-white px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-200 focus:outline-none focus:ring-slate-400"
-              />
-            </label>
-            <label className="flex items-center gap-1.5 text-sm text-slate-500">
-              To
-              <input
-                type="date"
-                value={toDate}
-                min={fromDate || undefined}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  changeFilter(() => {
-                    setToDate(v);
-                    setQuickRange(null);
-                  });
-                }}
-                className="rounded-full bg-white px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-200 focus:outline-none focus:ring-slate-400"
-              />
-            </label>
-            {(fromDate || toDate) && (
-              <button
-                onClick={() => setRange("", "")}
-                className="rounded-full px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-              >
-                ✕ Clear dates
-              </button>
+    <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
+      {/* Profile */}
+      <Card className="flex flex-wrap items-center gap-[16px] p-gutter">
+        <span
+          aria-hidden="true"
+          className="flex size-[52px] shrink-0 items-center justify-center rounded-control bg-primary-tint text-h5 text-primary-ink"
+        >
+          {initials(agent?.name)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-[10px]">
+            <h2 className="truncate text-h4 text-ink">
+              {agent?.name ?? (agentLoading ? "Loading…" : "—")}
+            </h2>
+            {agent && (
+              <Badge tone={agent.is_active ? "success" : "muted"}>
+                {agent.is_active ? "Active" : "Disabled"}
+              </Badge>
             )}
           </div>
+          <p className="truncate text-body text-muted">{agent?.email ?? " "}</p>
+        </div>
+        {backToAgents}
+      </Card>
+
+      {/* Counters */}
+      <div className="grid grid-cols-1 gap-gutter sm:grid-cols-3">
+        <StatCard label="Total calls" value={formatCount(stat?.total_calls ?? 0)} />
+        <StatCard label="Total talk time" value={`${(stat?.total_minutes ?? 0).toFixed(0)} min`} />
+        <StatCard
+          label={filtersActive ? "Matching filters" : "Calls listed"}
+          value={loading ? "…" : formatCount(total)}
+        />
+      </div>
+
+      {/* Calls table */}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
+          <h2 className="text-h4 text-ink">Calls</h2>
+          <SegmentedControl
+            options={DIRECTION_OPTIONS}
+            value={direction}
+            onChange={(d) => changeFilter(() => setDirection(d))}
+            ariaLabel="Filter by direction"
+          />
+        </div>
+
+        {/* Toolbar: search and date range */}
+        <div className="flex flex-wrap items-end gap-x-[20px] gap-y-[16px] px-gutter py-[20px]">
+          <Field icon="search" className="w-full sm:w-[220px]">
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Name or number…"
+              aria-label="Search this agent's calls"
+              className={fieldControlClass}
+            />
+          </Field>
+
+          <Field label="From" className="w-[150px]">
+            <input
+              type="date"
+              value={fromDate}
+              max={toDate || undefined}
+              onChange={(e) => {
+                const v = e.target.value;
+                changeFilter(() => {
+                  setFromDate(v);
+                  setQuickRange(null); // a hand-picked date is a custom range
+                });
+              }}
+              className={fieldControlClass}
+            />
+          </Field>
+
+          <Field label="To" className="w-[150px]">
+            <input
+              type="date"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(e) => {
+                const v = e.target.value;
+                changeFilter(() => {
+                  setToDate(v);
+                  setQuickRange(null);
+                });
+              }}
+              className={fieldControlClass}
+            />
+          </Field>
+
+          <SegmentedControl
+            options={PRESET_OPTIONS}
+            value={preset}
+            onChange={(p) => (p === "all" ? setRange("", "") : toggleQuickRange(p))}
+            ariaLabel="Date range preset"
+            className="sm:ml-auto"
+          />
         </div>
 
         {/* Table */}
-        <div className="overflow-hidden rounded-xl bg-white ring-1 ring-slate-200">
-          {loading ? (
-            <div className="p-10 text-center text-sm text-slate-400">Loading…</div>
-          ) : error ? (
-            <div className="p-10 text-center text-sm text-red-500">{error}</div>
-          ) : calls.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-400">No calls found.</div>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-left text-xs uppercase tracking-wide text-slate-400">
-                  <th className="px-5 py-3 font-medium">Contact</th>
-                  <th className="px-5 py-3 font-medium">Direction</th>
-                  <th className="px-5 py-3 font-medium">Time</th>
-                  <th className="px-5 py-3 font-medium">Duration</th>
-                  <th className="px-5 py-3 font-medium">Recording</th>
-                </tr>
-              </thead>
-              <tbody>
-                {calls.map((c) => (
-                  <tr key={c.id} className="border-b border-slate-50 last:border-0 hover:bg-slate-50/60">
-                    <td className="px-5 py-3">
-                      <div className="font-medium">{c.contact_name || "Unknown"}</div>
-                      <div className="text-xs text-slate-400">{c.phone_number || "—"}</div>
-                    </td>
-                    <td className="px-5 py-3">
-                      <DirectionBadge direction={c.direction} />
-                    </td>
-                    <td className="px-5 py-3 text-slate-600">{formatTime(c.started_at)}</td>
-                    <td className="px-5 py-3 text-slate-600">{formatDuration(c.duration_sec)}</td>
-                    <td className="px-5 py-3">
-                      <RecordingCell call={c} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {/* Pagination */}
-        {!error && total > 0 && (
-          <div className="mt-4 flex items-center justify-between text-sm text-slate-500">
-            <span>
-              {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setPage((p) => p - 1)}
-                disabled={loading || page <= 1}
-                className="rounded-lg px-3 py-1.5 font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                Previous
-              </button>
-              <span>
-                Page {page} of {totalPages}
-              </span>
-              <button
-                onClick={() => setPage((p) => p + 1)}
-                disabled={loading || page >= totalPages}
-                className="rounded-lg px-3 py-1.5 font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                Next
-              </button>
-            </div>
+        {error ? (
+          <ErrorState message={error} onRetry={() => setRetry((n) => n + 1)} />
+        ) : !loading && calls.length === 0 ? (
+          <EmptyState filtered={filtersActive} onClear={filtersActive ? clearFilters : undefined} />
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <THead>
+                <Th>Contact</Th>
+                <Th>Direction</Th>
+                <Th>Time</Th>
+                <Th>Duration</Th>
+                <Th>Recording</Th>
+              </THead>
+              {loading ? (
+                <LoadingRows columns={TABLE_COLUMNS} />
+              ) : (
+                <TBody>
+                  {calls.map((c) => (
+                    <Tr key={c.id}>
+                      <Td>
+                        <Stacked primary={c.contact_name || "Unknown"} secondary={c.phone_number || "—"} />
+                      </Td>
+                      <Td>
+                        <DirectionBadge direction={c.direction} />
+                      </Td>
+                      <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
+                      <Td className="text-muted">{formatDuration(c.duration_sec)}</Td>
+                      <Td>
+                        <RecordingCell call={c} />
+                      </Td>
+                    </Tr>
+                  ))}
+                </TBody>
+              )}
+            </Table>
           </div>
         )}
-      </div>
+
+        {/* Footer: total + pagination */}
+        {!error && total > 0 && (
+          <Pagination
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            busy={loading}
+            onChange={setPage}
+          />
+        )}
+      </Card>
     </div>
   );
 }
 
-function BackLink({ onClick }: { onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className="shrink-0 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-    >
-      ← Back to agents
-    </button>
-  );
-}
-
-function RangeButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${
-        active ? "bg-slate-900 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-      }`}
-    >
-      {label}
-    </button>
-  );
+// "Priya Raghavan" -> "PR"; falls back to a dash before the agent loads.
+function initials(name?: string | null): string {
+  const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "—";
+  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
 }
 
 // Today's date (YYYY-MM-DD) in India time, regardless of the browser's timezone.
@@ -336,45 +344,4 @@ function istWeekStart(day: string): string {
   const sinceMonday = (d.getUTCDay() + 6) % 7;
   d.setUTCDate(d.getUTCDate() - sinceMonday);
   return d.toISOString().slice(0, 10);
-}
-
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-xl bg-white p-5 ring-1 ring-slate-200">
-      <div className="text-xs font-medium uppercase tracking-wide text-slate-400">{label}</div>
-      <div className="mt-2 text-2xl font-semibold">{value}</div>
-    </div>
-  );
-}
-
-function DirectionBadge({ direction }: { direction: string }) {
-  const styles: Record<string, string> = {
-    incoming: "bg-blue-50 text-blue-700",
-    outgoing: "bg-emerald-50 text-emerald-700",
-    missed: "bg-red-50 text-red-700",
-    rejected: "bg-amber-50 text-amber-700",
-  };
-  return (
-    <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${styles[direction] || "bg-slate-100 text-slate-600"}`}>
-      {direction}
-    </span>
-  );
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatDuration(sec: number): string {
-  if (sec <= 0) return "—";
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
 }
