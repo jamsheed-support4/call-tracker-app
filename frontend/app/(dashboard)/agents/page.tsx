@@ -6,15 +6,19 @@ import { getAgents, createAgent, updateAgent, deleteAgent, ensureSession, isUnau
 import Badge from "@/app/_components/Badge";
 import Button from "@/app/_components/Button";
 import Card from "@/app/_components/Card";
+import { useConfirm } from "@/app/_components/ConfirmProvider";
 import Field, { fieldControlClass } from "@/app/_components/Field";
 import Icon, { type IconName } from "@/app/_components/Icon";
 import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { LoadingRows, StatePanel } from "@/app/_components/TableState";
+import { useToast } from "@/app/_components/ToastProvider";
 import { formatCount } from "@/app/_components/format";
 
 const TABLE_COLUMNS = 4;
 
 export default function AgentsPage() {
+  const toast = useToast();
+  const confirm = useConfirm();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -24,7 +28,6 @@ export default function AgentsPage() {
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
 
   // edit form state
   const [editing, setEditing] = useState<Agent | null>(null);
@@ -36,8 +39,6 @@ export default function AgentsPage() {
 
   // row actions (enable/disable/delete)
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
-  const [listSuccess, setListSuccess] = useState<string | null>(null);
 
   function load() {
     getAgents()
@@ -55,10 +56,9 @@ export default function AgentsPage() {
     e.preventDefault();
     setSaving(true);
     setError(null);
-    setSuccess(null);
     try {
       await createAgent(name, email, password);
-      setSuccess(`Agent "${name}" created`);
+      toast.success(`Agent "${name}" created`);
       setName("");
       setEmail("");
       setPassword("");
@@ -83,15 +83,13 @@ export default function AgentsPage() {
     if (!editing) return;
     setEditSaving(true);
     setEditError(null);
-    setListError(null);
-    setListSuccess(null);
     try {
       await updateAgent(editing.id, {
         name: editName,
         email: editEmail,
         password: editPassword || undefined, // blank = keep current password
       });
-      setListSuccess(`Agent "${editName}" updated`);
+      toast.success(`Agent "${editName}" updated`);
       setEditing(null);
       load();
     } catch (err) {
@@ -103,32 +101,34 @@ export default function AgentsPage() {
 
   async function handleToggle(a: Agent) {
     setBusyId(a.id);
-    setListError(null);
-    setListSuccess(null);
     try {
       await updateAgent(a.id, { name: a.name, email: a.email, is_active: !a.is_active });
-      setListSuccess(`Agent "${a.name}" ${a.is_active ? "disabled" : "enabled"}`);
+      toast.success(`Agent "${a.name}" ${a.is_active ? "disabled" : "enabled"}`);
       load();
     } catch (err) {
-      if (!isUnauthorized(err)) setListError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleDelete(a: Agent) {
-    if (!window.confirm(`Are you sure you want to delete "${a.name}"?`)) return;
+    const ok = await confirm({
+      title: "Delete agent?",
+      message: `This will permanently delete "${a.name}".`,
+      confirmLabel: "Delete agent",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(a.id);
-    setListError(null);
-    setListSuccess(null);
     try {
       await deleteAgent(a.id);
-      setListSuccess(`Agent "${a.name}" deleted`);
+      toast.success(`Agent "${a.name}" deleted`);
       if (editing?.id === a.id) setEditing(null);
       load();
     } catch (err) {
       // e.g. "Cannot delete: this agent has N calls. Disable them instead."
-      if (!isUnauthorized(err)) setListError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
     } finally {
       setBusyId(null);
     }
@@ -171,7 +171,6 @@ export default function AgentsPage() {
             </Field>
           </div>
           {error && <Notice tone="danger">{error}</Notice>}
-          {success && <Notice tone="success">{success}</Notice>}
           <Button type="submit" disabled={saving} className="mt-[20px]">
             <Icon name="agents" size="sm" />
             {saving ? "Creating…" : "Add agent"}
@@ -236,13 +235,6 @@ export default function AgentsPage() {
             </span>
           )}
         </div>
-
-        {(listError || listSuccess) && (
-          <div className="px-gutter pt-[16px]">
-            {listError && <Notice tone="danger">{listError}</Notice>}
-            {listSuccess && <Notice tone="success">{listSuccess}</Notice>}
-          </div>
-        )}
 
         <div className="mt-[20px] overflow-x-auto">
           {!loading && agents.length === 0 ? (

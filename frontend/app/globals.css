@@ -46,6 +46,8 @@
   --color-danger: var(--t-danger);
   --color-danger-tint: var(--t-danger-tint);
   --color-danger-ink: var(--t-danger-ink);
+  --color-danger-solid: var(--t-danger-solid); /* destructive button fill */
+  --color-danger-solid-hover: var(--t-danger-solid-hover);
   --color-accent: var(--t-accent);
   --color-accent-tint: var(--t-accent-tint);
   --color-accent-ink: var(--t-accent-ink);
@@ -118,6 +120,8 @@
   --t-danger: #ff808b;
   --t-danger-tint: #fff2f3;
   --t-danger-ink: #c0343f;
+  --t-danger-solid: #c0343f; /* 5.5:1 under a white label */
+  --t-danger-solid-hover: #a02b34;
   --t-accent: #9698d6;
   --t-accent-tint: #f5f5fb;
   --t-accent-ink: #5b5db8;
@@ -157,6 +161,8 @@
   --t-danger: #ff808b;
   --t-danger-tint: #3c2a31;
   --t-danger-ink: #ff9ba4; /* 6.7:1 */
+  --t-danger-solid: #d14450; /* 4.5:1 label, 3.4:1 against elevated */
+  --t-danger-solid-hover: #b83a45;
   --t-accent: #9698d6;
   --t-accent-tint: #2d2e3c;
   --t-accent-ink: #b9bbe6; /* 7.2:1 */
