@@ -35,6 +35,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Shortest password accepted anywhere passwords are set (admin change-password,
+# agent create/edit).
+MIN_PASSWORD_LENGTH = 8
+
 # Local folder where recordings are stored (created if missing).
 RECORDINGS_DIR = os.path.join(os.path.dirname(__file__), "recordings")
 os.makedirs(RECORDINGS_DIR, exist_ok=True)
@@ -173,6 +177,12 @@ def create_agent(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
+    if len(agent.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
+
     # Don't allow duplicate emails.
     existing = db.query(models.User).filter(models.User.email == agent.email.lower()).first()
     if existing:
@@ -236,6 +246,13 @@ def update_agent(
 ):
     agent = get_agent_or_404(db, agent_id)
 
+    # Blank/omitted password means "leave it unchanged"; only a new one is checked.
+    if data.password and len(data.password) < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
+        )
+
     # The new email must not belong to a DIFFERENT user.
     email = data.email.lower()
     clash = (
@@ -294,9 +311,6 @@ def delete_agent(
 class ChangePasswordIn(BaseModel):
     current_password: str
     new_password: str
-
-
-MIN_PASSWORD_LENGTH = 8
 
 
 @app.post("/admin/change-password")
