@@ -34,6 +34,11 @@ class User(Base):
     # Admins leave it NULL; every agent has one.
     connect_code = Column(String, unique=True)
     is_active = Column(Boolean, nullable=False, default=True)
+    # The phone this agent is currently paired to. Agent tokens are bound to it,
+    # so pairing a new phone cuts off the old one ("newest device wins").
+    # Deliberately no ForeignKey: users and devices would reference each other,
+    # and deleting an agent's device rows must not trip a constraint here.
+    current_device_id = Column(UUID(as_uuid=False))
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     devices = relationship("Device", back_populates="user")
@@ -53,6 +58,10 @@ class Device(Base):
     tracked_sim_id = Column(String)     # company SIM to track
     recording_folder = Column(String)
     last_synced_at = Column(DateTime(timezone=True))
+    # Rotated on every successful pairing via POST /devices/connect. A device row
+    # is reused across pairings (one per user), so this value — not the row id —
+    # is what makes an older device-bound token stop validating.
+    session_token = Column(String)
     registered_at = Column(DateTime(timezone=True), default=utcnow)
 
     user = relationship("User", back_populates="devices")

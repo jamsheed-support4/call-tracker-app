@@ -1,5 +1,6 @@
 import csv
 import io
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -58,6 +59,27 @@ def _migrate_connect_codes() -> None:
         db.close()
 
 
+def _migrate_device_binding() -> None:
+    """Add the device-binding columns to an existing database, idempotently.
+
+    Same reasoning as _migrate_connect_codes: create_all() never alters a table
+    that already exists. Nothing is backfilled on purpose — a NULL
+    current_device_id / session_token simply means "not device-bound yet", and
+    every token issued before this change carries no device claims, so those
+    sessions keep working until the phone re-pairs.
+    """
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS current_device_id UUID"
+        )
+        conn.exec_driver_sql(
+            "ALTER TABLE devices ADD COLUMN IF NOT EXISTS session_token VARCHAR"
+        )
+
+
+# Device binding first: it is pure DDL, and _migrate_connect_codes' backfill runs
+# ORM queries that select every User column — including current_device_id.
+_migrate_device_binding()
 _migrate_connect_codes()
 
 app = FastAPI(title="Call Tracker API")
@@ -181,14 +203,27 @@ class DeviceIn(BaseModel):
     tracked_sim_id: Optional[str] = None
 
 
-def upsert_device(db: Session, user: models.User, device: DeviceIn) -> models.Device:
-    """One device per user: reuse the existing row if there is one, else create it."""
+def upsert_device(
+    db: Session,
+    user: models.User,
+    device: DeviceIn,
+    new_session: bool = False,
+) -> models.Device:
+    """One device per user: reuse the existing row if there is one, else create it.
+
+    Whichever row the user ends up on is recorded as their current device. With
+    new_session=True (a fresh pairing) the row also gets a brand-new session
+    token, which is what invalidates any token bound to the previous pairing.
+    """
     existing = db.query(models.Device).filter(models.Device.user_id == user.id).first()
     if existing:
         existing.brand = device.brand or existing.brand
         existing.model = device.model or existing.model
         existing.android_version = device.android_version or existing.android_version
         existing.tracked_sim_id = device.tracked_sim_id or existing.tracked_sim_id
+        if new_session:
+            existing.session_token = secrets.token_urlsafe(16)
+        user.current_device_id = existing.id
         db.commit()
         return existing
 
@@ -198,8 +233,11 @@ def upsert_device(db: Session, user: models.User, device: DeviceIn) -> models.De
         model=device.model,
         android_version=device.android_version,
         tracked_sim_id=device.tracked_sim_id,
+        session_token=secrets.token_urlsafe(16) if new_session else None,
     )
     db.add(new_device)
+    db.flush()
+    user.current_device_id = new_device.id
     db.commit()
     db.refresh(new_device)
     return new_device
@@ -256,11 +294,19 @@ def connect_device(
         login_throttle.record_failure(ip)
         raise invalid
 
-    device = upsert_device(db, agent, data.device or DeviceIn())
+    # new_session=True: this phone becomes the agent's current device and gets a
+    # fresh pairing session, so a previously paired phone's token stops validating.
+    device = upsert_device(db, agent, data.device or DeviceIn(), new_session=True)
 
-    # Exactly the token /auth/login issues for an agent: non-expiring, revoked by
-    # setting is_active=False.
-    token = create_token(user_id=agent.id, role=agent.role, expires_in=None)
+    # As before: non-expiring and revoked by setting is_active=False — now also
+    # bound to this pairing, so only this phone can use it.
+    token = create_token(
+        user_id=agent.id,
+        role=agent.role,
+        expires_in=None,
+        device_id=device.id,
+        device_session=device.session_token,
+    )
     login_throttle.reset(ip)
     return {
         "access_token": token,
