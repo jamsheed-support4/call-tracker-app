@@ -1,5 +1,6 @@
 import csv
 import io
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ import os
 from fastapi import UploadFile, File, Form
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import storage
+import audio_convert
 import login_throttle
 import connect_code
 
@@ -594,22 +596,40 @@ def upload_recording(
         raise HTTPException(status_code=404, detail="Call not found")
 
     # Save the audio file to cloud storage (Supabase), named by call id.
-    ext = os.path.splitext(file.filename or "")[1] or ".m4a"
-    stored_name = f"{call.id}{ext}"
+    # AMR/3GP recordings get transcoded to M4A first — browsers can't play them,
+    # so the dashboard player would be dead for anything a recorder app like
+    # Cube ACR produced. Every other format is stored exactly as it arrived.
+    # This handler is a plain `def`, so FastAPI already runs it in a worker
+    # thread: the ffmpeg call can't block the event loop.
+    ext = audio_convert.extension_of(file.filename) or ".m4a"
     contents = file.file.read()
-    storage.upload_file(stored_name, contents, file.content_type or "audio/mp4")
+    content_type = file.content_type or audio_convert.content_type_for(ext)
+
+    if audio_convert.needs_conversion(file.filename, file.content_type):
+        try:
+            contents = audio_convert.to_m4a(contents, ext)
+            ext = audio_convert.TARGET_EXTENSION
+            content_type = audio_convert.TARGET_CONTENT_TYPE
+        except Exception:
+            # Never lose a recording: keep the original so it can still be
+            # downloaded, even though the browser player won't handle it.
+            logging.exception("Recording conversion failed for call %s; storing original", call.id)
+
+    stored_name = f"{call.id}{ext}"
+    storage.upload_file(stored_name, contents, content_type)
 
     # Record it in the DB (or update if it already exists).
     existing = db.query(models.Recording).filter(models.Recording.call_id == call.id).first()
     if existing:
         existing.storage_key = stored_name
         existing.size_bytes = len(contents)
+        existing.mime_type = content_type
     else:
         db.add(models.Recording(
             call_id=call.id,
             storage_key=stored_name,
             size_bytes=len(contents),
-            mime_type=file.content_type,
+            mime_type=content_type,
         ))
     call.recording_status = "uploaded"
     db.commit()
@@ -670,7 +690,12 @@ def get_recording(
         data = storage.download_file(rec.storage_key)
     except Exception:
         raise HTTPException(status_code=404, detail="File missing")
-    return Response(content=data, media_type=rec.mime_type or "audio/mp4")
+    # The stored key's extension is the truth about what the bytes are; a row's
+    # mime_type may predate conversion or have come from a sloppy client.
+    return Response(
+        content=data,
+        media_type=audio_convert.content_type_for(rec.storage_key, rec.mime_type),
+    )
 
 
 # ---------- what the admin dashboard will call ----------
