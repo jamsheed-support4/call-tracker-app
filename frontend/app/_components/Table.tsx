@@ -34,9 +34,11 @@ export function TBody({ children }: { children: ReactNode }) {
 
 export function Tr({
   onClick,
+  className = "",
   children,
 }: {
   onClick?: () => void;
+  className?: string;
   children: ReactNode;
 }) {
   return (
@@ -44,7 +46,7 @@ export function Tr({
       onClick={onClick}
       className={`border-b border-line-soft last:border-0 ${
         onClick ? "cursor-pointer hover:bg-canvas" : "hover:bg-canvas/60"
-      }`}
+      } ${className}`}
     >
       {children}
     </tr>

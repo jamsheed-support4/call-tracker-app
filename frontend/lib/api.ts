@@ -228,6 +228,7 @@ export type Agent = {
   role: string;
   is_active: boolean;
   call_count: number;
+  connect_code: string | null; // the code the agent types on their phone to pair it
 };
 
 export async function getAgents(): Promise<Agent[]> {
@@ -236,11 +237,12 @@ export async function getAgents(): Promise<Agent[]> {
   return res.json();
 }
 
-export async function createAgent(name: string, email: string, password: string): Promise<Agent> {
+// password is optional — agents normally pair their phone with their connect code.
+export async function createAgent(name: string, email: string, password?: string): Promise<Agent> {
   const res = await apiFetch(`/admin/agents`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, email, password }),
+    body: JSON.stringify(password ? { name, email, password } : { name, email }),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
@@ -277,6 +279,17 @@ export async function changePassword(currentPassword: string, newPassword: strin
     const body = await res.json().catch(() => ({}));
     throw new Error(typeof body.detail === "string" ? body.detail : "Failed to change password");
   }
+}
+
+// Issues a fresh connect code; the old one stops working for new phone
+// connections. Already-connected phones keep their token.
+export async function regenerateConnectCode(id: string): Promise<Agent> {
+  const res = await apiFetch(`/admin/agents/${id}/regenerate-code`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || "Failed to regenerate connect code");
+  }
+  return res.json();
 }
 
 export async function deleteAgent(id: string): Promise<void> {

@@ -5,6 +5,7 @@ import {
   LiaCalendarSolid,
   LiaCheckSolid,
   LiaCogSolid,
+  LiaCopySolid,
   LiaDownloadSolid,
   LiaEditSolid,
   LiaEyeSolid,
@@ -14,6 +15,7 @@ import {
   LiaPauseSolid,
   LiaPhoneSolid,
   LiaPlaySolid,
+  LiaRedoAltSolid,
   LiaSearchSolid,
   LiaSunSolid,
   LiaSignOutAltSolid,
@@ -51,6 +53,8 @@ const ICONS = {
   toggleOn: LiaToggleOnSolid,
   toggleOff: LiaToggleOffSolid,
   trash: LiaTrashAltSolid,
+  copy: LiaCopySolid,
+  regenerate: LiaRedoAltSolid,
 } satisfies Record<string, IconType>;
 
 export type IconName = keyof typeof ICONS;

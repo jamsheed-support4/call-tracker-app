@@ -2,7 +2,16 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { getAgents, createAgent, updateAgent, deleteAgent, ensureSession, isUnauthorized, type Agent } from "@/lib/api";
+import {
+  getAgents,
+  createAgent,
+  updateAgent,
+  deleteAgent,
+  regenerateConnectCode,
+  ensureSession,
+  isUnauthorized,
+  type Agent,
+} from "@/lib/api";
 import Badge from "@/app/_components/Badge";
 import Button from "@/app/_components/Button";
 import Card from "@/app/_components/Card";
@@ -14,7 +23,13 @@ import { LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { useToast } from "@/app/_components/ToastProvider";
 import { formatCount } from "@/app/_components/format";
 
-const TABLE_COLUMNS = 4;
+const TABLE_COLUMNS = 5;
+
+// Mirrors the backend's minimum; a password is optional, but a short one is rejected.
+const MIN_PASSWORD_LENGTH = 8;
+
+// How long a freshly created agent's row stays outlined.
+const HIGHLIGHT_MS = 10000;
 
 export default function AgentsPage() {
   const toast = useToast();
@@ -37,8 +52,17 @@ export default function AgentsPage() {
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // row actions (enable/disable/delete)
+  // row actions (enable/disable/delete/regenerate)
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // the just-created agent, outlined so the admin can find its code at a glance
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!highlightId) return;
+    const timer = setTimeout(() => setHighlightId(null), HIGHLIGHT_MS);
+    return () => clearTimeout(timer);
+  }, [highlightId]);
 
   function load() {
     getAgents()
@@ -54,11 +78,20 @@ export default function AgentsPage() {
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
+    if (password && password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      await createAgent(name, email, password);
-      toast.success(`Agent "${name}" created`);
+      const created = await createAgent(name, email, password || undefined);
+      toast.success(
+        created.connect_code
+          ? `Agent "${name}" created — code ${created.connect_code}`
+          : `Agent "${name}" created`
+      );
+      setHighlightId(created.id);
       setName("");
       setEmail("");
       setPassword("");
@@ -105,6 +138,29 @@ export default function AgentsPage() {
       await updateAgent(a.id, { name: a.name, email: a.email, is_active: !a.is_active });
       toast.success(`Agent "${a.name}" ${a.is_active ? "disabled" : "enabled"}`);
       load();
+    } catch (err) {
+      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRegenerate(a: Agent) {
+    const ok = await confirm({
+      title: "Regenerate connect code?",
+      message:
+        `"${a.name}" will get a new code. The old one stops working for new phone ` +
+        "connections — a phone that is already connected keeps working.",
+      confirmLabel: "Regenerate code",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusyId(a.id);
+    try {
+      const updated = await regenerateConnectCode(a.id);
+      // Patch just this row: a full reload would lose nothing but costs a request.
+      setAgents((list) => list.map((x) => (x.id === updated.id ? updated : x)));
+      toast.success("New code generated");
     } catch (err) {
       if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
     } finally {
@@ -160,12 +216,11 @@ export default function AgentsPage() {
                 className={fieldControlClass}
               />
             </Field>
-            <Field label="Password">
+            <Field label="Password (optional — agents connect with a code)">
               <input
-                placeholder="Initial password"
+                placeholder="Leave blank to use a connect code"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                required
                 className={fieldControlClass}
               />
             </Field>
@@ -203,7 +258,7 @@ export default function AgentsPage() {
                   className={fieldControlClass}
                 />
               </Field>
-              <Field label="New password">
+              <Field label="New password (optional — blank = unchanged)">
                 <input
                   placeholder="Blank = keep current"
                   value={editPassword}
@@ -245,6 +300,7 @@ export default function AgentsPage() {
             <Table>
               <THead>
                 <Th>Agent</Th>
+                <Th>Connect code</Th>
                 <Th>Status</Th>
                 <Th>Call count</Th>
                 <Th className="text-right">Actions</Th>
@@ -254,9 +310,17 @@ export default function AgentsPage() {
               ) : (
                 <TBody>
                   {agents.map((a) => (
-                    <Tr key={a.id}>
+                    <Tr
+                      key={a.id}
+                      className={
+                        highlightId === a.id ? "outline outline-2 -outline-offset-2 outline-primary" : ""
+                      }
+                    >
                       <Td>
                         <Stacked primary={a.name} secondary={a.email} />
+                      </Td>
+                      <Td>
+                        <ConnectCode code={a.connect_code} onCopied={() => toast.success("Code copied")} />
                       </Td>
                       <Td>
                         <Badge tone={a.is_active ? "success" : "muted"}>
@@ -272,6 +336,12 @@ export default function AgentsPage() {
                             label={`Edit ${a.name}`}
                             disabled={busyId === a.id}
                             onClick={() => startEdit(a)}
+                          />
+                          <IconAction
+                            icon="regenerate"
+                            label={`Regenerate connect code for ${a.name}`}
+                            disabled={busyId === a.id}
+                            onClick={() => handleRegenerate(a)}
                           />
                           <IconAction
                             icon={a.is_active ? "toggleOn" : "toggleOff"}
@@ -306,6 +376,44 @@ export default function AgentsPage() {
         </div>
       </Card>
     </div>
+  );
+}
+
+// The agent's pairing code, in monospace with a copy button beside it. The code
+// never wraps mid-group, so it stays readable when the table scrolls sideways.
+function ConnectCode({ code, onCopied }: { code: string | null; onCopied: () => void }) {
+  if (!code) return <span className="text-small text-muted">—</span>;
+  return (
+    <div className="flex items-center gap-[6px]">
+      <code className="whitespace-nowrap font-mono text-small font-bold tracking-[0.04em] text-ink">
+        {code}
+      </code>
+      <CopyButton code={code} onCopied={onCopied} />
+    </div>
+  );
+}
+
+function CopyButton({ code, onCopied }: { code: string; onCopied: () => void }) {
+  const toast = useToast();
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      onCopied();
+    } catch {
+      // No clipboard permission (or an insecure origin) — the code is on screen.
+      toast.error("Couldn't copy — select the code and copy it manually");
+    }
+  }
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title={`Copy ${code}`}
+      aria-label={`Copy connect code ${code}`}
+      className="flex size-[28px] shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-muted-tint hover:text-ink"
+    >
+      <Icon name="copy" size="sm" />
+    </button>
   );
 }
 
