@@ -26,8 +26,13 @@ class User(Base):
     id = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
     name = Column(String, nullable=False)
     email = Column(String, unique=True, nullable=False)
-    password_hash = Column(String, nullable=False)
+    # Nullable: agents created for connect-code onboarding have no password.
+    # Admins always have one.
+    password_hash = Column(String)
     role = Column(String, nullable=False, default="agent")  # 'admin' or 'agent'
+    # Short pairing code an agent types on their phone (see connect_code.py).
+    # Admins leave it NULL; every agent has one.
+    connect_code = Column(String, unique=True)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 

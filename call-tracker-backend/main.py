@@ -20,9 +20,45 @@ from fastapi import UploadFile, File, Form
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import storage
 import login_throttle
+import connect_code
 
 
 Base.metadata.create_all(bind=engine)  # safety: ensure tables exist
+
+
+def _migrate_connect_codes() -> None:
+    """Bring an existing database up to the connect-code schema, idempotently.
+
+    create_all() only creates missing TABLES, so a live users table needs the new
+    column added by hand. Every statement is IF-NOT-EXISTS/no-op safe, so this is
+    harmless on a fresh database and on every subsequent boot.
+    """
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE users ADD COLUMN IF NOT EXISTS connect_code VARCHAR")
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_connect_code ON users (connect_code)"
+        )
+        # Agents onboarded by code have no password at all.
+        conn.exec_driver_sql("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL")
+
+    # Backfill: no existing agent may be left without a code.
+    db = SessionLocal()
+    try:
+        pending = (
+            db.query(models.User)
+            .filter(models.User.role == "agent", models.User.connect_code.is_(None))
+            .all()
+        )
+        for agent in pending:
+            agent.connect_code = connect_code.unique_code(db)
+            db.flush()  # claim the code now, so the next loop sees it as taken
+        if pending:
+            db.commit()
+    finally:
+        db.close()
+
+
+_migrate_connect_codes()
 
 app = FastAPI(title="Call Tracker API")
 app.add_middleware(
@@ -79,7 +115,7 @@ class CallOut(BaseModel):
 class AgentIn(BaseModel):
     name: str
     email: str
-    password: str
+    password: Optional[str] = None    # omitted = no password; agent pairs by connect code
 
 
 class AgentUpdate(BaseModel):
@@ -96,6 +132,7 @@ class AgentOut(BaseModel):
     role: str
     is_active: bool
     call_count: int = 0
+    connect_code: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -117,7 +154,9 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
             headers={"Retry-After": str(wait)},
         )
     user = db.query(models.User).filter(models.User.email == form.username.lower()).first()
-    if not user or not verify_password(form.password, user.password_hash):
+    # password_hash is NULL for agents onboarded by connect code — such an account
+    # can never be logged into with a password, so fail it like a wrong password.
+    if not user or not user.password_hash or not verify_password(form.password, user.password_hash):
         login_throttle.record_failure(ip)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
@@ -142,13 +181,8 @@ class DeviceIn(BaseModel):
     tracked_sim_id: Optional[str] = None
 
 
-@app.post("/devices/register")
-def register_device(
-    device: DeviceIn,
-    db: Session = Depends(get_db),
-    user: models.User = Depends(get_current_user),
-):
-    # One device per user for now: reuse if it exists, else create.
+def upsert_device(db: Session, user: models.User, device: DeviceIn) -> models.Device:
+    """One device per user: reuse the existing row if there is one, else create it."""
     existing = db.query(models.Device).filter(models.Device.user_id == user.id).first()
     if existing:
         existing.brand = device.brand or existing.brand
@@ -156,7 +190,7 @@ def register_device(
         existing.android_version = device.android_version or existing.android_version
         existing.tracked_sim_id = device.tracked_sim_id or existing.tracked_sim_id
         db.commit()
-        return {"device_id": existing.id}
+        return existing
 
     new_device = models.Device(
         user_id=user.id,
@@ -168,7 +202,72 @@ def register_device(
     db.add(new_device)
     db.commit()
     db.refresh(new_device)
-    return {"device_id": new_device.id}
+    return new_device
+
+
+@app.post("/devices/register")
+def register_device(
+    device: DeviceIn,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    return {"device_id": upsert_device(db, user, device).id}
+
+
+class ConnectIn(BaseModel):
+    connect_code: str
+    device: Optional[DeviceIn] = None
+
+
+@app.post("/devices/connect")
+def connect_device(
+    data: ConnectIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Pair a phone using the agent's connect code — no email or password needed.
+
+    Public, like /auth/login: the code IS the credential, so this is rate-limited
+    per IP and every failure returns the same generic error (an unknown code and a
+    disabled agent must be indistinguishable, or the endpoint would confirm which
+    codes exist).
+    """
+    ip = login_throttle.client_ip(request)
+    wait = login_throttle.retry_after(ip)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed attempts. Please try again in a few minutes.",
+            headers={"Retry-After": str(wait)},
+        )
+
+    invalid = HTTPException(status_code=401, detail="Invalid or inactive connect code")
+
+    code = connect_code.canonical(data.connect_code)
+    agent = (
+        db.query(models.User)
+        .filter(
+            models.User.connect_code == code,
+            models.User.role == "agent",
+        )
+        .first()
+    )
+    if not agent or not agent.is_active:
+        login_throttle.record_failure(ip)
+        raise invalid
+
+    device = upsert_device(db, agent, data.device or DeviceIn())
+
+    # Exactly the token /auth/login issues for an agent: non-expiring, revoked by
+    # setting is_active=False.
+    token = create_token(user_id=agent.id, role=agent.role, expires_in=None)
+    login_throttle.reset(ip)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": agent.id, "name": agent.name, "email": agent.email, "role": agent.role},
+        "device_id": device.id,
+    }
 
 
 @app.post("/admin/agents", response_model=AgentOut)
@@ -177,7 +276,9 @@ def create_agent(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    if len(agent.password) < MIN_PASSWORD_LENGTH:
+    # A password is optional now: agents pair their phone with a connect code.
+    # One supplied anyway still has to meet the minimum length.
+    if agent.password and len(agent.password) < MIN_PASSWORD_LENGTH:
         raise HTTPException(
             status_code=400,
             detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters",
@@ -191,9 +292,10 @@ def create_agent(
     new_agent = models.User(
         name=agent.name,
         email=agent.email.lower(),
-        password_hash=hash_password(agent.password),
+        password_hash=hash_password(agent.password) if agent.password else None,
         role="agent",
         is_active=True,
+        connect_code=connect_code.unique_code(db),
     )
     db.add(new_agent)
     db.commit()
@@ -269,6 +371,26 @@ def update_agent(
         agent.password_hash = hash_password(data.password)
     if data.is_active is not None:
         agent.is_active = data.is_active
+    db.commit()
+    db.refresh(agent)
+
+    call_count = db.query(func.count(models.Call.id)).filter(models.Call.user_id == agent.id).scalar()
+    return AgentOut.model_validate(agent).model_copy(update={"call_count": call_count})
+
+
+@app.post("/admin/agents/{agent_id}/regenerate-code", response_model=AgentOut)
+def regenerate_connect_code(
+    agent_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """Issue a fresh connect code, invalidating the old one.
+
+    Use when a code leaks or a phone is lost. Already-issued tokens are NOT
+    affected — disable the agent for that (is_active=False).
+    """
+    agent = get_agent_or_404(db, agent_id)
+    agent.connect_code = connect_code.unique_code(db)
     db.commit()
     db.refresh(agent)
 
