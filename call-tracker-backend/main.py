@@ -84,7 +84,7 @@ def _migrate_device_binding() -> None:
 _migrate_device_binding()
 _migrate_connect_codes()
 
-app = FastAPI(title="Call Tracker API")
+app = FastAPI(title="Dialync API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

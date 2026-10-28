@@ -11,8 +11,8 @@ const lato = Lato({
 });
 
 export const metadata: Metadata = {
-  title: "Call Tracker",
-  description: "Sales team call activity",
+  title: "Dialync — Admin",
+  description: "Dialync admin dashboard — sales team call activity",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -31,5 +31,5 @@ export function pageHeading(pathname: string): { title: string; subtitle: string
   // A drill-down into one agent is titled for the agent, not the list.
   if (pathname.startsWith("/agents/")) return { title: "Agent", subtitle: "" };
   const item = NAV_ITEMS.find((i) => isActive(i.href, pathname));
-  return { title: item?.label ?? "Call Tracker", subtitle: item?.subtitle ?? "" };
+  return { title: item?.label ?? "Dialync", subtitle: item?.subtitle ?? "" };
 }

@@ -49,10 +49,10 @@ export default function LoginPage() {
             aria-hidden="true"
             className="flex size-[52px] items-center justify-center rounded-chip bg-primary text-h3 text-white"
           >
-            C
+            D
           </span>
-          <h1 className="mt-[20px] text-h3 text-ink">Call Tracker</h1>
-          <p className="text-body text-muted">Sign in to continue</p>
+          <h1 className="mt-[20px] text-h3 text-ink">Dialync</h1>
+          <p className="text-body text-muted">Admin dashboard — sign in to continue</p>
 
           {expired && (
             <p

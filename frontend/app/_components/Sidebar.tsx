@@ -18,10 +18,10 @@ export default function Sidebar() {
     >
       <Link
         href="/"
-        aria-label="Call Tracker home"
+        aria-label="Dialync home"
         className="mt-[26px] flex size-[30px] items-center justify-center rounded-chip bg-primary text-[16px] font-bold text-white"
       >
-        C
+        D
       </Link>
 
       <ul className="mt-[20px] w-full">
