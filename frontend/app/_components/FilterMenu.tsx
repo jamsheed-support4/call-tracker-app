@@ -70,7 +70,7 @@ export default function FilterMenu({
           {activeCount > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-[6px] -top-[6px] flex size-[18px] items-center justify-center rounded-full bg-primary text-[11px] font-bold leading-none text-white"
+              className="absolute -right-[6px] -top-[6px] flex size-[18px] items-center justify-center rounded-full bg-primary-button text-[11px] font-bold leading-none text-white"
             >
               {activeCount}
             </span>

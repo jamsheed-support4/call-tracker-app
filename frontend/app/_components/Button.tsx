@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes } from "react";
 // "Buttons / Plain" from the kit: solid primary, white-with-primary-border
 // outline, and a borderless variant for low-emphasis actions.
 const VARIANTS = {
-  primary: "bg-primary text-white hover:bg-primary-hover disabled:hover:bg-primary",
+  primary: "bg-primary-button text-white hover:bg-primary-button-hover disabled:hover:bg-primary-button",
   outline: "bg-surface text-ink border border-primary hover:bg-primary-tint",
   ghost: "bg-transparent text-muted hover:bg-canvas hover:text-ink",
   // Destructive confirmation, e.g. deleting an agent.

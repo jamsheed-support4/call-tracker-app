@@ -32,6 +32,10 @@
   --color-primary-tint: var(--t-primary-tint);
   --color-primary-ink: var(--t-primary-ink); /* primary as *text* on a tint */
   --color-primary-hover: var(--t-primary-hover); /* darker fill under a white label */
+  /* Solid-button fill. Deeper than --color-primary so a white label clears
+     AA (4.62:1); declared light-only, so dark inherits it and also passes. */
+  --color-primary-button: var(--t-primary-button);
+  --color-primary-button-hover: var(--t-primary-button-hover);
 
   /* Status: a tint for badges and icon tiles, and an `-ink` label colour for
      that tint. The kit labels its tags in the full-strength colour, which lands
@@ -92,7 +96,7 @@
 /* Light — the original kit values, unchanged. */
 :root {
   --t-ink: #1c1d21;
-  --t-muted: #8181a5;
+  --t-muted: #6b6b88; /* 5.14:1 on surface, 4.73:1 on canvas, 4.52:1 on subtle */
 
   --t-canvas: #f5f5fa;
   --t-surface: #ffffff;
@@ -110,6 +114,8 @@
   --t-primary-tint: #eff2fe; /* primary at 10% over white */
   --t-primary-ink: #3a5bd9;
   --t-primary-hover: #3a5bd9;
+  --t-primary-button: #476ce5; /* 4.62:1 with white */
+  --t-primary-button-hover: #3050c9; /* 6.74:1, 40% darker than resting */
 
   --t-success: #7ce7ac;
   --t-success-tint: #f3fdf7;
