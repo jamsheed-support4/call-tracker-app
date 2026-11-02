@@ -160,6 +160,7 @@ def summarise(cases: list[Case], agent_names: dict[str, str], now: datetime) -> 
             "missed_cases": len(mine),
             "called_back": len(mine_cb),
             "called_back_pct": _pct(len(mine_cb), len(mine)),
+            "customer_called_again": count("customer_called_again", mine),
             "median_callback_seconds": _median(mine_cb),
             "waiting": count("waiting", mine),
         })

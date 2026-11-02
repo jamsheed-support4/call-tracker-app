@@ -28,7 +28,7 @@ const OVERDUE_SECONDS = 3600;
 // otherwise default to the last 30 days).
 const EARLIEST_DAY = "2000-01-01";
 
-type SortKey = "agent" | "missed" | "pct" | "median" | "waiting";
+type SortKey = "agent" | "missed" | "handled" | "again" | "median" | "waiting";
 type SortDir = "asc" | "desc";
 
 export default function MissedCallsPage() {
@@ -137,13 +137,8 @@ export default function MissedCallsPage() {
           <AgentTable rows={loading ? null : (report?.per_agent ?? [])} />
           <WaitingList report={loading ? null : report} />
           <p className="text-small text-muted">
-            Repeated misses from the same customer before anyone replies count as one missed call. A call
-            counts as called back when the same agent rings that number within 24 hours. If the customer
-            calls again first and gets through, it isn&apos;t counted as called back
-            {report && report.summary.customer_called_again > 0
-              ? ` (${formatCount(report.summary.customer_called_again)} in this range)`
-              : ""}
-            .
+            Repeat misses from one customer count once. Handled = the agent called back, or the customer called
+            again and got through, within 24 hours.
           </p>
         </>
       )}
@@ -191,6 +186,7 @@ function SpeedBreakdown({ report }: { report: MissedCallbackReport | null }) {
         { label: "5–30 min", count: report.buckets["5_30m"], bar: "bg-primary" },
         { label: "30 min–2 h", count: report.buckets["30m_2h"], bar: "bg-primary" },
         { label: "2–24 h", count: report.buckets["2h_24h"], bar: "bg-warning" },
+        { label: "Customer called again", count: report.summary.customer_called_again, bar: "bg-accent" },
         { label: "Not called back", count: report.summary.not_called_back, bar: "bg-danger" },
       ]
     : [];
@@ -206,7 +202,7 @@ function SpeedBreakdown({ report }: { report: MissedCallbackReport | null }) {
       ) : (
         <ul className="mt-[20px] flex flex-col gap-[12px]">
           {rows.map((r) => (
-            <li key={r.label} className="grid grid-cols-[130px_1fr_90px] items-center gap-[12px]">
+            <li key={r.label} className="grid grid-cols-[170px_1fr_90px] items-center gap-[12px]">
               <span className="text-body text-ink">{r.label}</span>
               <span className="h-[12px] rounded-full bg-canvas">
                 <span
@@ -229,10 +225,16 @@ function SpeedBreakdown({ report }: { report: MissedCallbackReport | null }) {
 const SORTERS: Record<SortKey, (a: MissedCallbackAgent, b: MissedCallbackAgent) => number> = {
   agent: (a, b) => (a.agent_name ?? "").localeCompare(b.agent_name ?? ""),
   missed: (a, b) => a.missed_cases - b.missed_cases,
-  pct: (a, b) => a.called_back_pct - b.called_back_pct,
+  handled: (a, b) => handledPct(a) - handledPct(b),
+  again: (a, b) => a.customer_called_again - b.customer_called_again,
   median: (a, b) => (a.median_callback_seconds ?? 0) - (b.median_callback_seconds ?? 0),
   waiting: (a, b) => a.waiting - b.waiting,
 };
+
+// Missed cases the agent called back or the customer resolved by calling again, 0..100.
+function handledPct(a: MissedCallbackAgent): number {
+  return a.missed_cases ? (100 * (a.called_back + a.customer_called_again)) / a.missed_cases : 0;
+}
 
 function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
   const [sortKey, setSortKey] = useState<SortKey>("missed");
@@ -268,12 +270,13 @@ function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
           <THead>
             {th("agent", "Agent")}
             {th("missed", "Missed")}
-            {th("pct", "Called back %")}
+            {th("handled", "Handled %")}
+            {th("again", "Customer called again")}
             {th("median", "Median time")}
             {th("waiting", "Waiting")}
           </THead>
           {rows === null ? (
-            <LoadingRows columns={5} rows={3} />
+            <LoadingRows columns={6} rows={3} />
           ) : (
             <TBody>
               {sorted.map((a) => (
@@ -286,10 +289,11 @@ function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
                   <Td className="text-muted">{formatCount(a.missed_cases)}</Td>
                   <Td>
                     <Stacked
-                      primary={`${Math.round(a.called_back_pct)}%`}
-                      secondary={`${formatCount(a.called_back)} of ${formatCount(a.missed_cases)}`}
+                      primary={`${Math.round(handledPct(a))}%`}
+                      secondary={`Called back ${Math.round(a.called_back_pct)}%`}
                     />
                   </Td>
+                  <Td className="text-muted">{formatCount(a.customer_called_again)}</Td>
                   <Td className="text-muted">{formatSpan(a.median_callback_seconds)}</Td>
                   <Td>
                     {a.waiting > 0 ? (

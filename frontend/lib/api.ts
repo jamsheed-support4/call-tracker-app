@@ -354,6 +354,7 @@ export type MissedCallbackAgent = {
   missed_cases: number;
   called_back: number;
   called_back_pct: number; // 0..100
+  customer_called_again: number;
   median_callback_seconds: number | null;
   waiting: number;
 };

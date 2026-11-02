@@ -157,10 +157,12 @@ def test_customer_called_again(client, agent):
     add_call(agent, "incoming", days_ago_at(3, 14, 30), duration=90)
     add_call(agent, "outgoing", days_ago_at(3, 15, 0), duration=30)  # after resolution
 
-    s = report(client, agent)["summary"]
+    r = report(client, agent)
+    s = r["summary"]
     assert s["missed_cases"] == 1
     assert s["customer_called_again"] == 1
     assert s["called_back"] == 0
+    assert r["per_agent"][0]["customer_called_again"] == 1
 
 
 def test_no_callback_after_25_hours(client, agent):
