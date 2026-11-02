@@ -24,6 +24,7 @@ import storage
 import audio_convert
 import login_throttle
 import connect_code
+import missed_callbacks
 
 
 Base.metadata.create_all(bind=engine)  # safety: ensure tables exist
@@ -996,6 +997,58 @@ def stats_summary(db: Session = Depends(get_db), admin: models.User = Depends(re
         missed_call_rate=round(missed / total, 4) if total else 0.0,
         daily_counts=daily,
     )
+
+
+MISSED_CALLBACK_DEFAULT_DAYS = 30
+
+
+# Missed-call callback report (rules in missed_callbacks.py). Computed on request
+# from the calls table. from/to filter on each case's FIRST missed call; calls up
+# to 24h either side are also read so cases at the edges group and resolve correctly.
+@app.get("/admin/stats/missed-callbacks")
+def missed_callbacks_report(
+    from_: Optional[datetime] = Query(default=None, alias="from"),
+    to: Optional[datetime] = None,
+    agent_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    now = datetime.now(timezone.utc)
+    # Naive times are India time, as in the calls list filters.
+    if to is not None and to.tzinfo is None:
+        to = to.replace(tzinfo=IST)
+    if from_ is not None and from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=IST)
+    to = to or now
+    from_ = from_ or to - timedelta(days=MISSED_CALLBACK_DEFAULT_DAYS)
+    if from_ > to:
+        raise HTTPException(status_code=400, detail="'from' must be before 'to'")
+
+    Call = models.Call
+    q = db.query(
+        Call.id, Call.user_id, Call.phone_number, Call.contact_name,
+        Call.direction, Call.started_at, Call.duration_sec,
+    ).filter(
+        Call.phone_number.isnot(None),
+        Call.started_at >= from_ - missed_callbacks.CASE_WINDOW,
+        Call.started_at <= to + missed_callbacks.CASE_WINDOW,
+    )
+    if agent_id:
+        q = q.filter(Call.user_id == agent_id)
+    rows = [missed_callbacks.CallRow(**r._asdict()) for r in q.all()]
+
+    cases = [
+        c for c in missed_callbacks.build_cases(rows, now)
+        if from_ <= c.first_missed_at <= to
+    ]
+    user_ids = {c.user_id for c in cases}
+    names = dict(
+        db.query(models.User.id, models.User.name).filter(models.User.id.in_(user_ids)).all()
+    ) if user_ids else {}
+    report = missed_callbacks.summarise(cases, names, now)
+    for w in report["waiting"]:
+        w["first_missed_at"] = w["first_missed_at"].astimezone(IST)
+    return report
 
 
 class AgentHealth(BaseModel):
