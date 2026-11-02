@@ -13,6 +13,7 @@ import {
   LiaKeySolid,
   LiaMoonSolid,
   LiaPauseSolid,
+  LiaPhoneSlashSolid,
   LiaPhoneSolid,
   LiaPlaySolid,
   LiaRedoAltSolid,
@@ -32,6 +33,7 @@ import {
 const ICONS = {
   dashboard: LiaThLargeSolid,
   calls: LiaPhoneSolid,
+  missed: LiaPhoneSlashSolid,
   agents: LiaUsersSolid,
   health: LiaHeartbeatSolid,
   search: LiaSearchSolid,

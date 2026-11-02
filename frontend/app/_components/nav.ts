@@ -11,6 +11,12 @@ export type NavItem = {
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", icon: "dashboard", subtitle: "Call activity at a glance" },
   { href: "/calls", label: "Calls", icon: "calls", subtitle: "Sales team call activity" },
+  {
+    href: "/missed",
+    label: "Missed calls",
+    icon: "missed",
+    subtitle: "Whether missed calls were called back, and how fast",
+  },
   { href: "/agents", label: "Agents", icon: "agents", subtitle: "Manage sales team accounts" },
   {
     href: "/health",

@@ -1,0 +1,369 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  getAgents,
+  getMissedCallbacks,
+  ensureSession,
+  isUnauthorized,
+  type Agent,
+  type MissedCallbackAgent,
+  type MissedCallbackReport,
+} from "@/lib/api";
+import Badge from "@/app/_components/Badge";
+import Card from "@/app/_components/Card";
+import DateFilter, { type Preset } from "@/app/_components/DateFilter";
+import Field, { fieldControlClass } from "@/app/_components/Field";
+import Icon from "@/app/_components/Icon";
+import StatCard from "@/app/_components/StatCard";
+import { SortableTh, Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
+import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
+import { formatCount, formatSpan, formatTime } from "@/app/_components/format";
+
+// Waiting longer than this turns a row red.
+const OVERDUE_SECONDS = 3600;
+// "All time" and open-ended custom ranges start here (the backend would
+// otherwise default to the last 30 days).
+const EARLIEST_DAY = "2000-01-01";
+
+type SortKey = "agent" | "missed" | "pct" | "median" | "waiting";
+type SortDir = "asc" | "desc";
+
+export default function MissedCallsPage() {
+  const [report, setReport] = useState<MissedCallbackReport | null>(null);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [agentId, setAgentId] = useState("all");
+  const [preset, setPreset] = useState<Preset | null>("today");
+  const [fromDate, setFromDate] = useState(""); // custom range only, YYYY-MM-DD India time
+  const [toDate, setToDate] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetch below
+
+  // Load the agent list once for the filter dropdown.
+  useEffect(() => {
+    if (!ensureSession()) return;
+    getAgents()
+      .then(setAgents)
+      .catch(() => {}); // the report effect below already handles auth errors
+  }, []);
+
+  useEffect(() => {
+    if (!ensureSession()) return; // no token / already expired → redirected to login
+    let cancelled = false; // ignore responses for filters the user has already moved past
+    setLoading(true);
+    setError(null);
+    // Presets are resolved here, not in render, so "today" is read at fetch time.
+    const [from, to] = resolveRange(preset, fromDate, toDate);
+    getMissedCallbacks({
+      from: `${from}T00:00:00+05:30`,
+      to: to ? `${to}T23:59:59.999+05:30` : undefined,
+      agent_id: agentId === "all" ? undefined : agentId,
+    })
+      .then((r) => {
+        if (!cancelled) setReport(r);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        if (!isUnauthorized(e)) setError(e.message); // 401 → already redirecting
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preset, fromDate, toDate, agentId, retry]);
+
+  const empty = !loading && report !== null && report.summary.missed_cases === 0;
+
+  return (
+    <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
+      {/* Filters */}
+      <div className="flex flex-wrap items-center justify-end gap-[12px]">
+        <Field
+          variant="boxed"
+          icon="agents"
+          trailing={<Icon name="chevronDown" size="sm" />}
+          className="min-w-[200px]"
+        >
+          <select
+            value={agentId}
+            onChange={(e) => setAgentId(e.target.value)}
+            aria-label="Filter by agent"
+            className={`${fieldControlClass} cursor-pointer appearance-none`}
+          >
+            <option value="all">All agents</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <DateFilter
+          preset={preset}
+          fromDate={fromDate}
+          toDate={toDate}
+          onSelectPreset={setPreset}
+          onApplyCustom={(from, to) => {
+            setFromDate(from);
+            setToDate(to);
+            setPreset(null);
+          }}
+        />
+      </div>
+
+      {error ? (
+        <Card>
+          <ErrorState
+            title="Couldn't load missed calls"
+            message={error}
+            onRetry={() => setRetry((n) => n + 1)}
+          />
+        </Card>
+      ) : empty ? (
+        <Card>
+          <StatePanel icon="missed" title="No missed calls">
+            <p>No missed or rejected calls in this date range. Try a wider range or another agent.</p>
+          </StatePanel>
+        </Card>
+      ) : (
+        <>
+          <Tiles report={loading ? null : report} />
+          <SpeedBreakdown report={loading ? null : report} />
+          <AgentTable rows={loading ? null : (report?.per_agent ?? [])} />
+          <WaitingList report={loading ? null : report} />
+          <p className="text-small text-muted">
+            Repeated misses from the same customer before anyone replies count as one missed call. A call
+            counts as called back when the same agent rings that number within 24 hours. If the customer
+            calls again first and gets through, it isn&apos;t counted as called back
+            {report && report.summary.customer_called_again > 0
+              ? ` (${formatCount(report.summary.customer_called_again)} in this range)`
+              : ""}
+            .
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Start and end days for the query. An empty end means "up to now".
+function resolveRange(preset: Preset | null, fromDate: string, toDate: string): [string, string] {
+  if (preset === "all") return [EARLIEST_DAY, ""];
+  if (preset === null) return [fromDate || EARLIEST_DAY, toDate];
+  const today = istToday();
+  if (preset === "week") return [istWeekStart(today), today];
+  if (preset === "month") return [istMonthStart(today), today];
+  return [today, today];
+}
+
+function Tiles({ report }: { report: MissedCallbackReport | null }) {
+  const s = report?.summary;
+  return (
+    <div className="grid grid-cols-1 gap-gutter sm:grid-cols-2 lg:grid-cols-4">
+      <StatCard label="Missed calls" value={s ? formatCount(s.missed_cases) : "…"} />
+      <StatCard
+        label="Called back"
+        value={s ? formatCount(s.called_back) : "…"}
+        sub={s ? `${Math.round(s.called_back_pct)}%` : undefined}
+      />
+      <StatCard
+        label="Median callback time"
+        value={s ? formatSpan(s.median_callback_seconds) : "…"}
+      />
+      <StatCard
+        label="Waiting now"
+        value={s ? formatCount(s.waiting) : "…"}
+        alert={!!s && s.waiting > 0}
+      />
+    </div>
+  );
+}
+
+function SpeedBreakdown({ report }: { report: MissedCallbackReport | null }) {
+  const rows = report
+    ? [
+        { label: "Under 5 min", count: report.buckets.under_5m, bar: "bg-success" },
+        { label: "5–30 min", count: report.buckets["5_30m"], bar: "bg-primary" },
+        { label: "30 min–2 h", count: report.buckets["30m_2h"], bar: "bg-primary" },
+        { label: "2–24 h", count: report.buckets["2h_24h"], bar: "bg-warning" },
+        { label: "Not called back", count: report.summary.not_called_back, bar: "bg-danger" },
+      ]
+    : [];
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  const total = report?.summary.missed_cases ?? 0;
+
+  return (
+    <Card className="p-gutter">
+      <h2 className="text-h5 text-ink">Callback speed</h2>
+      <p className="text-body text-muted">How long customers waited for a call back</p>
+      {!report ? (
+        <div className="mt-[20px] h-[180px] animate-pulse rounded-control bg-canvas" aria-busy="true" />
+      ) : (
+        <ul className="mt-[20px] flex flex-col gap-[12px]">
+          {rows.map((r) => (
+            <li key={r.label} className="grid grid-cols-[130px_1fr_90px] items-center gap-[12px]">
+              <span className="text-body text-ink">{r.label}</span>
+              <span className="h-[12px] rounded-full bg-canvas">
+                <span
+                  className={`block h-full rounded-full ${r.bar}`}
+                  style={{ width: `${(r.count / max) * 100}%`, minWidth: r.count > 0 ? 6 : 0 }}
+                />
+              </span>
+              <span className="text-right text-body">
+                <span className="font-bold text-ink">{formatCount(r.count)}</span>
+                <span className="text-muted"> · {total ? Math.round((r.count / total) * 100) : 0}%</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+const SORTERS: Record<SortKey, (a: MissedCallbackAgent, b: MissedCallbackAgent) => number> = {
+  agent: (a, b) => (a.agent_name ?? "").localeCompare(b.agent_name ?? ""),
+  missed: (a, b) => a.missed_cases - b.missed_cases,
+  pct: (a, b) => a.called_back_pct - b.called_back_pct,
+  median: (a, b) => (a.median_callback_seconds ?? 0) - (b.median_callback_seconds ?? 0),
+  waiting: (a, b) => a.waiting - b.waiting,
+};
+
+function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
+  const [sortKey, setSortKey] = useState<SortKey>("missed");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
+
+  // Same column flips direction; a new column starts A–Z for names, biggest first otherwise.
+  const sortBy = (key: SortKey) => {
+    if (key === sortKey) return setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    setSortKey(key);
+    setSortDir(key === "agent" ? "asc" : "desc");
+  };
+
+  const sorted = [...(rows ?? [])].sort((a, b) => {
+    // Agents with no callbacks have no median; keep them at the bottom either way.
+    if (sortKey === "median") {
+      const an = a.median_callback_seconds === null;
+      const bn = b.median_callback_seconds === null;
+      if (an !== bn) return an ? 1 : -1;
+    }
+    const c = SORTERS[sortKey](a, b);
+    return (sortDir === "asc" ? c : -c) || (a.agent_name ?? "").localeCompare(b.agent_name ?? "");
+  });
+
+  const th = (key: SortKey, label: string) => (
+    <SortableTh label={label} active={sortKey === key} direction={sortDir} onSort={() => sortBy(key)} />
+  );
+
+  return (
+    <Card>
+      <h2 className="px-gutter pt-gutter text-h4 text-ink">By agent</h2>
+      <div className="mt-[20px] overflow-x-auto">
+        <Table>
+          <THead>
+            {th("agent", "Agent")}
+            {th("missed", "Missed")}
+            {th("pct", "Called back %")}
+            {th("median", "Median time")}
+            {th("waiting", "Waiting")}
+          </THead>
+          {rows === null ? (
+            <LoadingRows columns={5} rows={3} />
+          ) : (
+            <TBody>
+              {sorted.map((a) => (
+                <Tr key={a.agent_id}>
+                  <Td>
+                    <Link href={`/agents/${a.agent_id}`} className="font-bold text-ink hover:text-primary-ink">
+                      {a.agent_name ?? "Unknown agent"}
+                    </Link>
+                  </Td>
+                  <Td className="text-muted">{formatCount(a.missed_cases)}</Td>
+                  <Td>
+                    <Stacked
+                      primary={`${Math.round(a.called_back_pct)}%`}
+                      secondary={`${formatCount(a.called_back)} of ${formatCount(a.missed_cases)}`}
+                    />
+                  </Td>
+                  <Td className="text-muted">{formatSpan(a.median_callback_seconds)}</Td>
+                  <Td>
+                    {a.waiting > 0 ? (
+                      <Badge tone="danger">{formatCount(a.waiting)}</Badge>
+                    ) : (
+                      <span className="text-muted">0</span>
+                    )}
+                  </Td>
+                </Tr>
+              ))}
+            </TBody>
+          )}
+        </Table>
+      </div>
+    </Card>
+  );
+}
+
+function WaitingList({ report }: { report: MissedCallbackReport | null }) {
+  const waiting = report?.waiting ?? [];
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
+        <h2 className="text-h4 text-ink">Waiting for callback</h2>
+        <span className="text-body text-muted">Oldest first · red after 1 h</span>
+      </div>
+      <div className="mt-[20px] overflow-x-auto">
+        {report && waiting.length === 0 ? (
+          <p className="px-gutter pb-gutter text-body text-success-ink">
+            Nobody is waiting — every missed call has been handled.
+          </p>
+        ) : (
+          <Table>
+            <THead>
+              <Th>Customer</Th>
+              <Th>Agent</Th>
+              <Th>Missed at</Th>
+              <Th>Attempts</Th>
+              <Th>Waiting</Th>
+            </THead>
+            {!report ? (
+              <LoadingRows columns={5} rows={3} />
+            ) : (
+              <TBody>
+                {waiting.map((w) => {
+                  const overdue = w.waiting_seconds > OVERDUE_SECONDS;
+                  return (
+                    <Tr
+                      key={`${w.agent_id}-${w.customer_number}-${w.first_missed_at}`}
+                      className={overdue ? "bg-danger-tint" : ""}
+                    >
+                      <Td>
+                        {w.contact_name ? (
+                          <Stacked primary={w.contact_name} secondary={w.customer_number} />
+                        ) : (
+                          <span className="font-bold text-ink">{w.customer_number}</span>
+                        )}
+                      </Td>
+                      <Td className="text-muted">{w.agent_name ?? "—"}</Td>
+                      <Td className="whitespace-nowrap text-muted">{formatTime(w.first_missed_at)}</Td>
+                      <Td className="text-muted">{formatCount(w.attempts)}</Td>
+                      <Td>
+                        <Badge tone={overdue ? "danger" : "warning"} className="normal-case!">
+                          {formatSpan(w.waiting_seconds)}
+                        </Badge>
+                      </Td>
+                    </Tr>
+                  );
+                })}
+              </TBody>
+            )}
+          </Table>
+        )}
+      </div>
+    </Card>
+  );
+}

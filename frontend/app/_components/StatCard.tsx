@@ -8,22 +8,29 @@ export default function StatCard({
   value,
   sub,
   trend,
+  alert = false,
 }: {
   label: string;
   value: string;
   sub?: string;
   trend?: number[];
+  alert?: boolean; // tints the tile red, for a number that needs action now
 }) {
   return (
-    <Card variant="tile" className="flex min-h-[98px] items-center gap-[12px] px-gutter py-[20px]">
+    <Card
+      variant="tile"
+      className={`flex min-h-[98px] items-center gap-[12px] px-gutter py-[20px] ${
+        alert ? "bg-danger-tint! ring-1 ring-danger" : ""
+      }`}
+    >
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-[8px]">
-          <span className="truncate text-h3 text-ink" title={value}>
+          <span className={`truncate text-h3 ${alert ? "text-danger-ink" : "text-ink"}`} title={value}>
             {value}
           </span>
           {sub && <span className="shrink-0 truncate text-small text-muted">{sub}</span>}
         </div>
-        <div className="truncate text-body text-muted">{label}</div>
+        <div className={`truncate text-body ${alert ? "text-danger-ink" : "text-muted"}`}>{label}</div>
       </div>
       {trend && trend.length > 1 && <Sparkline values={trend} />}
     </Card>

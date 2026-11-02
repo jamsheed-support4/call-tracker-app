@@ -328,3 +328,63 @@ export async function getHealth(days = 7): Promise<HealthReport> {
   if (!res.ok) throw new Error("Failed to load health report");
   return res.json();
 }
+
+// Missed-call callback report. Speed buckets count called-back cases only.
+export type MissedCallbackSummary = {
+  missed_cases: number; // repeat misses from one customer before a reply count once
+  called_back: number;
+  called_back_pct: number; // 0..100
+  connected_callbacks: number;
+  customer_called_again: number;
+  not_called_back: number; // nothing within 24h
+  waiting: number; // under 24h old, unresolved
+  median_callback_seconds: number | null;
+};
+
+export type MissedCallbackBuckets = {
+  under_5m: number;
+  "5_30m": number;
+  "30m_2h": number;
+  "2h_24h": number;
+};
+
+export type MissedCallbackAgent = {
+  agent_id: string;
+  agent_name: string | null;
+  missed_cases: number;
+  called_back: number;
+  called_back_pct: number; // 0..100
+  median_callback_seconds: number | null;
+  waiting: number;
+};
+
+export type WaitingCallback = {
+  agent_id: string;
+  agent_name: string | null;
+  customer_number: string;
+  contact_name: string | null;
+  first_missed_at: string; // ISO with +05:30 offset
+  attempts: number;
+  waiting_seconds: number;
+};
+
+export type MissedCallbackReport = {
+  summary: MissedCallbackSummary;
+  buckets: MissedCallbackBuckets;
+  per_agent: MissedCallbackAgent[];
+  waiting: WaitingCallback[]; // oldest first
+};
+
+export async function getMissedCallbacks(params: {
+  from?: string; // ISO datetime with offset
+  to?: string;
+  agent_id?: string;
+}): Promise<MissedCallbackReport> {
+  const q = new URLSearchParams();
+  if (params.from) q.set("from", params.from);
+  if (params.to) q.set("to", params.to);
+  if (params.agent_id) q.set("agent_id", params.agent_id);
+  const res = await apiFetch(`/admin/stats/missed-callbacks?${q.toString()}`);
+  if (!res.ok) throw new Error("Failed to load missed calls");
+  return res.json();
+}

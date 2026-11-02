@@ -45,3 +45,16 @@ export function shortDay(day: string): string {
 export function formatCount(n: number): string {
   return n.toLocaleString("en-IN");
 }
+
+// A span of time in plain words: 45 -> "under 1 min", 125 -> "2 min",
+// 4500 -> "1 h 15 min", 7200 -> "2 h", 97200 -> "1 d 3 h".
+export function formatSpan(sec: number | null): string {
+  if (sec === null) return "—";
+  const mins = Math.floor(sec / 60);
+  if (mins < 1) return "under 1 min";
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return mins % 60 ? `${hours} h ${mins % 60} min` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`;
+}

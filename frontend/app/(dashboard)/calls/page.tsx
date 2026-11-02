@@ -15,6 +15,7 @@ import SegmentedControl, { type Segment } from "@/app/_components/SegmentedContr
 import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
 import { formatCallDuration, formatTime } from "@/app/_components/format";
+import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
   value: d,
@@ -317,22 +318,4 @@ export default function CallLog() {
       </Card>
     </div>
   );
-}
-
-// Today's date (YYYY-MM-DD) in India time, regardless of the browser's timezone.
-function istToday(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
-}
-
-// Monday of the week containing `day` (YYYY-MM-DD).
-function istWeekStart(day: string): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  const sinceMonday = (d.getUTCDay() + 6) % 7;
-  d.setUTCDate(d.getUTCDate() - sinceMonday);
-  return d.toISOString().slice(0, 10);
-}
-
-// 1st of the month containing `day` (YYYY-MM-DD).
-function istMonthStart(day: string): string {
-  return `${day.slice(0, 8)}01`;
 }
