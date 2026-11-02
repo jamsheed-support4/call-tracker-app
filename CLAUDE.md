@@ -92,3 +92,7 @@ that way.
   "unrestricted"), consent + data-retention policy before real rollout.
 - Phase 2 features: call transcription (Groq/Whisper) + AI summaries
   (Gemini Flash).
+
+
+## Git
+- Commit and push directly to `main`. Don't create branches or pull requests unless I ask.
