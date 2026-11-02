@@ -3,12 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { getRecordingBlob, isUnauthorized, type Call } from "@/lib/api";
 import Badge from "./Badge";
 import Icon from "./Icon";
+import { isNoRecordingCall } from "./format";
 
 // The <audio> currently playing across every row, so starting one pauses the other.
 let nowPlaying: HTMLAudioElement | null = null;
 
 export default function RecordingCell({ call }: { call: Call }) {
-  if (call.recording_status === "not_needed")
+  if (call.recording_status === "not_needed" || (isNoRecordingCall(call) && call.recording_status !== "uploaded"))
     return <span className="text-body text-muted">—</span>;
   if (call.recording_status === "not_found") return <Badge tone="danger">Not found</Badge>;
   if (call.recording_status !== "uploaded") return <Badge tone="warning">Pending</Badge>;

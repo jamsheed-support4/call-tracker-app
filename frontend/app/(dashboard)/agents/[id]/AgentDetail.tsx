@@ -15,7 +15,7 @@ import SegmentedControl, { type Segment } from "@/app/_components/SegmentedContr
 import StatCard from "@/app/_components/StatCard";
 import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
-import { formatCount, formatDuration, formatTime } from "@/app/_components/format";
+import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
 
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
@@ -299,7 +299,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
                         <DirectionBadge direction={c.direction} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
-                      <Td className="text-muted">{formatDuration(c.duration_sec)}</Td>
+                      <Td className="text-muted">{formatCallDuration(c)}</Td>
                       <Td>
                         <RecordingCell call={c} />
                       </Td>

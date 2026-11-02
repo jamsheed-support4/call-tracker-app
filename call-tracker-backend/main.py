@@ -79,10 +79,49 @@ def _migrate_device_binding() -> None:
         )
 
 
+# Call types that never have a conversation, so never a recording. Some phones
+# log ring time as the duration of a missed call; it must not count as talk time.
+NO_RECORDING_DIRECTIONS = ("missed", "rejected", "blocked")
+# Only these can be "answered" (and so expected to have a recording).
+ANSWERED_DIRECTIONS = ("incoming", "outgoing")
+
+
+def is_no_recording_direction(direction: Optional[str]) -> bool:
+    return (direction or "").strip().lower() in NO_RECORDING_DIRECTIONS
+
+
+def _migrate_unanswered_calls() -> None:
+    """Fix rows synced before missed/rejected/blocked calls were normalised.
+
+    Sets their duration to 0 and marks them "not_needed", exactly as /calls/batch
+    now does on insert. A recording already uploaded for one is left alone (its
+    status stays "uploaded") so no audio becomes unreachable. Only touches rows
+    that still need fixing, so it's a no-op on every boot after the first.
+    """
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            """
+            UPDATE calls
+            SET duration_sec = 0,
+                recording_status = CASE
+                    WHEN recording_status = 'uploaded' THEN 'uploaded'
+                    ELSE 'not_needed'
+                END
+            WHERE lower(trim(direction)) IN ('missed', 'rejected', 'blocked')
+              AND (
+                  duration_sec IS DISTINCT FROM 0
+                  OR recording_status IS DISTINCT FROM 'not_needed'
+                     AND recording_status IS DISTINCT FROM 'uploaded'
+              )
+            """
+        )
+
+
 # Device binding first: it is pure DDL, and _migrate_connect_codes' backfill runs
 # ORM queries that select every User column — including current_device_id.
 _migrate_device_binding()
 _migrate_connect_codes()
+_migrate_unanswered_calls()
 
 app = FastAPI(title="Dialync API")
 app.add_middleware(
@@ -520,6 +559,9 @@ def receive_calls(
 
     rows = []
     for c in batch.calls:
+        # Missed/rejected/blocked: any reported duration is ring time, not a call.
+        if is_no_recording_direction(c.direction):
+            c.duration_sec = 0
         status = "pending" if c.duration_sec > 0 else "not_needed"
         rows.append({
             "device_id": batch.device_id,
@@ -665,9 +707,11 @@ def pending_recordings(
         .filter(
             models.Call.user_id == user.id,
             models.Call.duration_sec > 0,
+            # Missed/rejected/blocked never have audio, whatever duration was stored.
+            ~func.lower(func.trim(models.Call.direction)).in_(NO_RECORDING_DIRECTIONS),
             or_(
                 models.Call.recording_status.is_(None),
-                models.Call.recording_status != "uploaded",
+                models.Call.recording_status.notin_(("uploaded", "not_needed")),
             ),
             models.Call.started_at >= since,
         )
@@ -1010,16 +1054,21 @@ def health_report(
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(days=days)
     in_window = Call.started_at >= window_start
+    # Answered = incoming/outgoing with talk time. Only these expect a recording,
+    # so only these form the coverage denominator (and numerator).
+    answered = (
+        in_window
+        & func.lower(func.trim(Call.direction)).in_(ANSWERED_DIRECTIONS)
+        & (Call.duration_sec > 0)
+    )
     uploading = (Call.recording_status == "pending") & (Call.created_at >= now - RECORDING_GRACE)
 
     per_user = (
         db.query(
             Call.user_id.label("user_id"),
-            func.count(Call.id).filter(
-                in_window, Call.recording_status != "not_needed", ~uploading
-            ).label("answered"),
-            func.count(Call.id).filter(in_window, Call.recording_status == "uploaded").label("recordings"),
-            func.count(Call.id).filter(in_window, uploading).label("uploading"),
+            func.count(Call.id).filter(answered, ~uploading).label("answered"),
+            func.count(Call.id).filter(answered, Call.recording_status == "uploaded").label("recordings"),
+            func.count(Call.id).filter(answered, uploading).label("uploading"),
             func.max(Call.created_at).label("last_synced_at"),  # all time, not just the window
             func.max(Call.started_at).label("last_call_at"),
         )

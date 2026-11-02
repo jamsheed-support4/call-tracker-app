@@ -14,7 +14,7 @@ import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
 import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
-import { formatDuration, formatTime } from "@/app/_components/format";
+import { formatCallDuration, formatTime } from "@/app/_components/format";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
   value: d,
@@ -292,7 +292,7 @@ export default function CallLog() {
                         <DirectionBadge direction={c.direction} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
-                      <Td className="text-muted">{formatDuration(c.duration_sec)}</Td>
+                      <Td className="text-muted">{formatCallDuration(c)}</Td>
                       <Td>
                         <RecordingCell call={c} />
                       </Td>
