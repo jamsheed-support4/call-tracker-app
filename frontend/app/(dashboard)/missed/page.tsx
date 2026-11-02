@@ -16,7 +16,7 @@ import {
 import Badge, { type Tone } from "@/app/_components/Badge";
 import Card from "@/app/_components/Card";
 import DateFilter, { type Preset } from "@/app/_components/DateFilter";
-import Field, { fieldControlClass } from "@/app/_components/Field";
+import Select from "@/app/_components/Select";
 import Icon from "@/app/_components/Icon";
 import StatCard from "@/app/_components/StatCard";
 import { SortableTh, Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
@@ -109,26 +109,18 @@ export default function MissedCallsPage() {
     <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-end gap-[12px]">
-        <Field
+        <Select
           variant="boxed"
           icon="agents"
-          trailing={<Icon name="chevronDown" size="sm" />}
+          ariaLabel="Filter by agent"
           className="min-w-[200px]"
-        >
-          <select
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            aria-label="Filter by agent"
-            className={`${fieldControlClass} cursor-pointer appearance-none`}
-          >
-            <option value="all">All agents</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+          value={agentId}
+          onChange={setAgentId}
+          options={[
+            { value: "all", label: "All agents" },
+            ...agents.map((a) => ({ value: String(a.id), label: a.name })),
+          ]}
+        />
         <DateFilter
           preset={preset}
           fromDate={fromDate}

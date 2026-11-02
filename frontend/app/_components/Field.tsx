@@ -12,10 +12,12 @@ export const fieldControlClass =
 // left, and a 1px bottom rule that turns primary on focus.
 // `underline` is the kit's form input. `boxed` is the same control in a bordered
 // box, for toolbars where it sits beside 40px buttons.
-const SHELLS = {
+export const fieldShellClass = {
   underline: "border-b border-line",
   boxed: "h-[40px] rounded-control border border-line bg-input px-[12px]",
 } as const;
+
+export type FieldVariant = keyof typeof fieldShellClass;
 
 export default function Field({
   label,
@@ -28,14 +30,14 @@ export default function Field({
   label?: string;
   icon?: IconName;
   trailing?: ReactNode;
-  variant?: keyof typeof SHELLS;
+  variant?: FieldVariant;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <label className={`group flex flex-col justify-end ${className}`}>
       {label && <span className="text-small text-muted">{label}</span>}
-      <span className={`flex items-center gap-[10px] transition-colors focus-within:border-primary ${SHELLS[variant]}`}>
+      <span className={`flex items-center gap-[10px] transition-colors focus-within:border-primary ${fieldShellClass[variant]}`}>
         {icon && (
           <span className="shrink-0 text-muted group-focus-within:text-primary">
             <Icon name={icon} size="md" />

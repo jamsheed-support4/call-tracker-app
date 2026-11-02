@@ -2,9 +2,9 @@
 
 import type { Agent } from "@/lib/api";
 import Button from "./Button";
-import Field, { fieldControlClass } from "./Field";
 import Icon from "./Icon";
 import Popover from "./Popover";
+import Select from "./Select";
 
 export type SortBy = "started_at" | "duration_sec";
 export type SortDir = "asc" | "desc";
@@ -81,52 +81,33 @@ export default function FilterMenu({
       <div className="flex flex-col gap-[12px]">
         <SectionLabel>Sort</SectionLabel>
 
-        <Field label="By" trailing={<Icon name="chevronDown" size="sm" />}>
-          <select
-            value={sortBy}
-            onChange={(e) => onSortFieldChange(e.target.value as SortBy)}
-            className={`${fieldControlClass} cursor-pointer appearance-none`}
-          >
-            {SORT_FIELDS.map((f) => (
-              <option key={f.value} value={f.value}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <Select
+          label="By"
+          value={sortBy}
+          onChange={(v) => onSortFieldChange(v as SortBy)}
+          options={SORT_FIELDS}
+        />
 
-        <Field label="Order" trailing={<Icon name="chevronDown" size="sm" />}>
-          <select
-            value={sortDir}
-            onChange={(e) => onSortDirChange(e.target.value as SortDir)}
-            className={`${fieldControlClass} cursor-pointer appearance-none`}
-          >
-            {SORT_DIRECTIONS[sortBy].map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <Select
+          label="Order"
+          value={sortDir}
+          onChange={(v) => onSortDirChange(v as SortDir)}
+          options={SORT_DIRECTIONS[sortBy]}
+        />
 
         <hr className="border-line" />
 
         <SectionLabel>Filter</SectionLabel>
 
-        <Field label="Agent" trailing={<Icon name="chevronDown" size="sm" />}>
-          <select
-            value={agentId}
-            onChange={(e) => onAgentChange(e.target.value)}
-            className={`${fieldControlClass} cursor-pointer appearance-none`}
-          >
-            <option value="all">All agents</option>
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <Select
+          label="Agent"
+          value={agentId}
+          onChange={onAgentChange}
+          options={[
+            { value: "all", label: "All agents" },
+            ...agents.map((a) => ({ value: String(a.id), label: a.name })),
+          ]}
+        />
 
         <Button
           type="button"

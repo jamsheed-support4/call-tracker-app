@@ -87,6 +87,9 @@
   --radius-control: 8px; /* buttons, tabs, icon tiles */
   --radius-chip: 6px; /* small icon buttons */
 
+  /* Shadows */
+  --shadow-popover: var(--t-shadow-popover); /* floating lists above a panel */
+
   /* Shell measurements */
   --spacing-rail: 84px; /* icon-only sidebar width */
   --spacing-topbar: 84px; /* top bar height */
@@ -133,6 +136,8 @@
   --t-accent-ink: #5b5db8;
   --t-muted-tint: #f2f2f6;
   --t-muted-ink: #5c5c7a;
+
+  --t-shadow-popover: 0 8px 24px rgb(28 29 33 / 0.08), 0 2px 6px rgb(28 29 33 / 0.04);
 }
 
 /* Dark. Status tints are each colour at 15% over the dark surface; the inks are
@@ -174,6 +179,8 @@
   --t-accent-ink: #b9bbe6; /* 7.2:1 */
   --t-muted-tint: #292a35;
   --t-muted-ink: #b4b4c8; /* 7.0:1 */
+
+  --t-shadow-popover: 0 8px 24px rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.25);
 }
 
 body {

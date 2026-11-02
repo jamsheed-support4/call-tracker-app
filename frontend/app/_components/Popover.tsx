@@ -19,6 +19,14 @@ export function usePopoverClose() {
   return useContext(CloseContext);
 }
 
+// The open panel, so floating children (a Select's list) can portal into it and
+// stay "inside" for the outside-click and focus-leave checks. Null outside a popover.
+const PanelContext = createContext<HTMLElement | null>(null);
+
+export function usePopoverPanel() {
+  return useContext(PanelContext);
+}
+
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 // Props the caller spreads onto its own trigger element, so the trigger stays
@@ -51,6 +59,13 @@ export default function Popover({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // State, not just the ref, so children re-render once the panel exists.
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  // Stable, so React doesn't detach and reattach it (and set state) every render.
+  const setPanelRef = useCallback((el: HTMLDivElement | null) => {
+    panelRef.current = el;
+    setPanel(el);
+  }, []);
 
   // The trigger is the first button inside the root, so it can be refocused
   // without threading a ref through the caller's element. Stable, so the panel
@@ -67,7 +82,9 @@ export default function Popover({
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      // A nested layer (an open Select list) that already used this Escape
+      // marks it handled; the next Escape reaches the popover.
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       e.stopPropagation();
       close();
     };
@@ -107,7 +124,7 @@ export default function Popover({
 
       {open && (
         <div
-          ref={panelRef}
+          ref={setPanelRef}
           id={id}
           role="dialog"
           aria-label={ariaLabel}
@@ -115,7 +132,9 @@ export default function Popover({
             align === "end" ? "right-0" : "left-0"
           } ${width} rounded-card border border-line bg-elevated p-[12px]`}
         >
-          <CloseContext.Provider value={close}>{children}</CloseContext.Provider>
+          <CloseContext.Provider value={close}>
+            <PanelContext.Provider value={panel}>{children}</PanelContext.Provider>
+          </CloseContext.Provider>
         </div>
       )}
     </div>
