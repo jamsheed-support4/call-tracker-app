@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Icon from "./Icon";
@@ -19,9 +20,9 @@ export default function Sidebar() {
       <Link
         href="/"
         aria-label="Dialync home"
-        className="mt-[26px] flex size-[30px] items-center justify-center rounded-chip bg-primary text-[16px] font-bold text-white"
+        className="mt-[26px] flex size-[30px] items-center justify-center"
       >
-        D
+        <Image src="/logo-mark.png" alt="Dialync" width={30} height={30} priority />
       </Link>
 
       <ul className="mt-[20px] w-full">

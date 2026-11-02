@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { isTooManyAttempts, login, wasSessionExpired } from "@/lib/api";
 import Button from "@/app/_components/Button";
@@ -45,12 +46,7 @@ export default function LoginPage() {
       <Card className="w-full max-w-[400px] p-gutter">
         <form onSubmit={handleSubmit}>
           {/* Same mark as the sidebar rail, scaled up. */}
-          <span
-            aria-hidden="true"
-            className="flex size-[52px] items-center justify-center rounded-chip bg-primary text-h3 text-white"
-          >
-            D
-          </span>
+          <Image src="/logo-mark.png" alt="Dialync" width={52} height={52} priority />
           <h1 className="mt-[20px] text-h3 text-ink">Dialync</h1>
           <p className="text-body text-muted">Admin dashboard — sign in to continue</p>
 
