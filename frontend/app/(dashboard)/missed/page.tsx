@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   getAgents,
@@ -8,10 +8,12 @@ import {
   ensureSession,
   isUnauthorized,
   type Agent,
+  type CaseEvent,
+  type CaseStatus,
   type MissedCallbackAgent,
   type MissedCallbackReport,
 } from "@/lib/api";
-import Badge from "@/app/_components/Badge";
+import Badge, { type Tone } from "@/app/_components/Badge";
 import Card from "@/app/_components/Card";
 import DateFilter, { type Preset } from "@/app/_components/DateFilter";
 import Field, { fieldControlClass } from "@/app/_components/Field";
@@ -20,7 +22,7 @@ import StatCard from "@/app/_components/StatCard";
 import { SortableTh, Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
-import { formatCount, formatSpan, formatTime } from "@/app/_components/format";
+import { formatCount, formatSpan, formatTalk, formatTime } from "@/app/_components/format";
 
 // Reload the report this often, quietly, while the tab is visible.
 const REFRESH_MS = 60_000;
@@ -159,6 +161,7 @@ export default function MissedCallsPage() {
           <Tiles report={loading ? null : report} />
           <SpeedBreakdown report={loading ? null : report} />
           <AgentTable rows={loading ? null : (report?.per_agent ?? [])} />
+          <CasesSection report={loading ? null : report} />
           <WaitingList report={loading ? null : report} />
           <p className="text-small text-muted">
             Repeat misses from one customer count once. Handled = the agent called back, or the customer called
@@ -189,6 +192,13 @@ function Tiles({ report }: { report: MissedCallbackReport | null }) {
         label="Called back"
         value={s ? formatCount(s.called_back) : "…"}
         sub={s ? `${Math.round(s.called_back_pct)}%` : undefined}
+        detail={
+          s && s.called_back > 0
+            ? `${formatCount(s.connected_callbacks)} answered · ${formatCount(
+                s.called_back - s.connected_callbacks
+              )} no answer`
+            : undefined
+        }
       />
       <StatCard
         label="Median callback time"
@@ -314,7 +324,9 @@ function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
                   <Td>
                     <Stacked
                       primary={`${Math.round(handledPct(a))}%`}
-                      secondary={`Called back ${Math.round(a.called_back_pct)}%`}
+                      secondary={`Called back ${Math.round(a.called_back_pct)}% · Answered ${formatCount(
+                        a.connected_callbacks
+                      )}`}
                     />
                   </Td>
                   <Td className="text-muted">{formatCount(a.customer_called_again)}</Td>
@@ -338,6 +350,7 @@ function AgentTable({ rows }: { rows: MissedCallbackAgent[] | null }) {
 
 function WaitingList({ report }: { report: MissedCallbackReport | null }) {
   const waiting = report?.waiting ?? [];
+  const [open, toggle] = useExpanded();
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
@@ -355,6 +368,7 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
         ) : (
           <Table>
             <THead>
+              <Th aria-label="Expand" />
               <Th>Customer</Th>
               <Th>Agent</Th>
               <Th>Missed at</Th>
@@ -362,22 +376,22 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
               <Th>Waiting</Th>
             </THead>
             {!report ? (
-              <LoadingRows columns={5} rows={3} />
+              <LoadingRows columns={6} rows={3} />
             ) : (
               <TBody>
                 {waiting.map((w) => {
                   const overdue = w.waiting_seconds > OVERDUE_SECONDS;
                   return (
-                    <Tr
-                      key={`${w.agent_id}-${w.customer_number}-${w.first_missed_at}`}
+                    <ExpandableRow
+                      key={w.id}
+                      expanded={open.has(w.id)}
+                      onToggle={() => toggle(w.id)}
+                      columns={5}
                       className={overdue ? "bg-danger-tint" : ""}
+                      timeline={<Timeline events={w.events} status="waiting" resolvedSeconds={null} />}
                     >
                       <Td>
-                        {w.contact_name ? (
-                          <Stacked primary={w.contact_name} secondary={w.customer_number} />
-                        ) : (
-                          <span className="font-bold text-ink">{w.customer_number}</span>
-                        )}
+                        <CustomerCell name={w.contact_name} number={w.customer_number} />
                       </Td>
                       <Td className="text-muted">{w.agent_name ?? "—"}</Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(w.first_missed_at)}</Td>
@@ -387,7 +401,7 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
                           {formatSpan(w.waiting_seconds)}
                         </Badge>
                       </Td>
-                    </Tr>
+                    </ExpandableRow>
                   );
                 })}
               </TBody>
@@ -397,4 +411,236 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
       </div>
     </Card>
   );
+}
+
+// Which rows are expanded, by case id. Kept across the minute refreshes.
+function useExpanded(): [Set<string>, (id: string) => void] {
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  return [open, toggle];
+}
+
+// A table row that opens a full-width timeline row beneath it. The first cell
+// holds a chevron button, so the row also works from the keyboard.
+function ExpandableRow({
+  expanded,
+  onToggle,
+  columns,
+  className = "",
+  timeline,
+  children,
+}: {
+  expanded: boolean;
+  onToggle: () => void;
+  columns: number; // not counting the chevron column
+  className?: string;
+  timeline: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <Tr onClick={onToggle} className={`${className} ${expanded ? "border-b-0!" : ""}`}>
+        <Td className="w-[40px] pr-0!">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={expanded ? "Hide timeline" : "Show timeline"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle();
+            }}
+            className="flex size-[28px] items-center justify-center rounded-control text-muted transition-colors hover:bg-canvas hover:text-ink"
+          >
+            <span className={`flex transition-transform ${expanded ? "" : "-rotate-90"}`}>
+              <Icon name="chevronDown" size="sm" />
+            </span>
+          </button>
+        </Td>
+        {children}
+      </Tr>
+      {expanded && (
+        <tr className="border-b border-line-soft">
+          <td colSpan={columns + 1} className="bg-canvas/60 px-gutter py-[14px]">
+            {timeline}
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+function CustomerCell({ name, number }: { name: string | null; number: string }) {
+  return name ? (
+    <Stacked primary={name} secondary={number} />
+  ) : (
+    <span className="font-bold text-ink">{number}</span>
+  );
+}
+
+function result(status: CaseStatus, connected: boolean | null): { label: string; tone: Tone } {
+  switch (status) {
+    case "called_back":
+      return connected
+        ? { label: "Called back (answered)", tone: "success" }
+        : { label: "Called back (no answer)", tone: "warning" };
+    case "customer_called_again":
+      return { label: "Customer called again", tone: "accent" };
+    case "not_called_back":
+      return { label: "Not called back", tone: "danger" };
+    case "waiting":
+      return { label: "Waiting", tone: "primary" };
+  }
+}
+
+function CasesSection({ report }: { report: MissedCallbackReport | null }) {
+  const cases = report?.cases ?? [];
+  const [open, toggle] = useExpanded();
+
+  // Possible when only the waiting list (which ignores the range) has rows.
+  if (report && cases.length === 0) {
+    return (
+      <Card padded>
+        <h2 className="text-h4 text-ink">Cases</h2>
+        <p className="mt-[6px] text-body text-muted">No missed calls in this date range.</p>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
+        <div>
+          <h2 className="text-h4 text-ink">Cases</h2>
+          <p className="text-small text-muted">Click a case to see its calls</p>
+        </div>
+        <span className="text-body text-muted">
+          Newest first
+          {report && report.cases_total > cases.length
+            ? ` · showing ${formatCount(cases.length)} of ${formatCount(report.cases_total)}`
+            : ""}
+        </span>
+      </div>
+      <div className="mt-[20px] overflow-x-auto">
+        <Table>
+          <THead>
+            <Th aria-label="Expand" />
+            <Th>Customer</Th>
+            <Th>Agent</Th>
+            <Th>First missed</Th>
+            <Th>Attempts</Th>
+            <Th>Result</Th>
+            <Th>Time to resolve</Th>
+          </THead>
+          {!report ? (
+            <LoadingRows columns={7} rows={4} />
+          ) : (
+            <TBody>
+              {cases.map((c) => {
+                const r = result(c.status, c.connected);
+                return (
+                  <ExpandableRow
+                    key={c.id}
+                    expanded={open.has(c.id)}
+                    onToggle={() => toggle(c.id)}
+                    columns={6}
+                    timeline={
+                      <Timeline events={c.events} status={c.status} resolvedSeconds={c.resolved_seconds} />
+                    }
+                  >
+                    <Td>
+                      <CustomerCell name={c.contact_name} number={c.customer_number} />
+                    </Td>
+                    <Td className="text-muted">{c.agent_name ?? "—"}</Td>
+                    <Td className="whitespace-nowrap text-muted">{formatTime(c.first_missed_at)}</Td>
+                    <Td className="text-muted">{formatCount(c.attempts)}</Td>
+                    <Td>
+                      <Badge tone={r.tone} className="whitespace-nowrap normal-case!">
+                        {r.label}
+                      </Badge>
+                    </Td>
+                    <Td className="whitespace-nowrap text-muted">{formatSpan(c.resolved_seconds)}</Td>
+                  </ExpandableRow>
+                );
+              })}
+            </TBody>
+          )}
+        </Table>
+      </div>
+    </Card>
+  );
+}
+
+// The calls in one case, oldest first: the misses, then the call that resolved it.
+function Timeline({
+  events,
+  status,
+  resolvedSeconds,
+}: {
+  events: CaseEvent[];
+  status: CaseStatus;
+  resolvedSeconds: number | null;
+}) {
+  const resolved = status === "called_back" || status === "customer_called_again";
+  const firstDay = events.length ? dayKey(events[0].at) : "";
+
+  return (
+    <ol className="flex flex-col gap-[6px] text-body">
+      {events.map((e, i) => {
+        const last = resolved && i === events.length - 1;
+        return (
+          <li key={e.call_id} className="grid grid-cols-[120px_1fr] gap-[12px]">
+            <span className="whitespace-nowrap text-muted">
+              {dayKey(e.at) !== firstDay && `${shortDate(e.at)}, `}
+              {clock(e.at)}
+            </span>
+            <span className="text-ink">
+              <span className={last ? "font-bold" : ""}>{eventLabel(e)}</span>
+              {last && resolvedSeconds !== null && (
+                <span className="text-muted">
+                  {" "}
+                  → {status === "called_back" ? "called back" : "customer called again"} after{" "}
+                  {formatSpan(resolvedSeconds)}
+                </span>
+              )}
+            </span>
+          </li>
+        );
+      })}
+      {!resolved && (
+        <li className="grid grid-cols-[120px_1fr] gap-[12px]">
+          <span />
+          <span className={status === "waiting" ? "text-warning-ink" : "text-danger-ink"}>
+            {status === "waiting" ? "Still waiting for a callback" : "No callback within 24 h"}
+          </span>
+        </li>
+      )}
+    </ol>
+  );
+}
+
+// "Missed", "Outgoing · 2 min 10 s · answered", "Outgoing · no answer"
+function eventLabel(e: CaseEvent): string {
+  const type = e.type ? e.type[0].toUpperCase() + e.type.slice(1) : "Call";
+  if (e.type !== "outgoing" && e.type !== "incoming") return type;
+  return e.duration_sec > 0 ? `${type} · ${formatTalk(e.duration_sec)} · answered` : `${type} · no answer`;
+}
+
+// "12:37 am"
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+// "3 Nov", for timeline entries on a later day than the first miss.
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+}
+
+function dayKey(iso: string): string {
+  return new Date(iso).toDateString();
 }

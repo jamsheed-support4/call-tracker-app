@@ -58,3 +58,10 @@ export function formatSpan(sec: number | null): string {
   const days = Math.floor(hours / 24);
   return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`;
 }
+
+// Talk time with seconds: 45 -> "45 s", 130 -> "2 min 10 s", 120 -> "2 min".
+export function formatTalk(sec: number): string {
+  if (sec < 60) return `${sec} s`;
+  const m = Math.floor(sec / 60);
+  return sec % 60 ? `${m} min ${sec % 60} s` : `${m} min`;
+}

@@ -9,12 +9,14 @@ export default function StatCard({
   sub,
   trend,
   alert = false,
+  detail,
 }: {
   label: string;
   value: string;
   sub?: string;
   trend?: number[];
   alert?: boolean; // tints the tile red, for a number that needs action now
+  detail?: string; // optional small line under the label
 }) {
   return (
     <Card
@@ -31,6 +33,7 @@ export default function StatCard({
           {sub && <span className="shrink-0 truncate text-small text-muted">{sub}</span>}
         </div>
         <div className={`truncate text-body ${alert ? "text-danger-ink" : "text-muted"}`}>{label}</div>
+        {detail && <div className="truncate text-small text-muted">{detail}</div>}
       </div>
       {trend && trend.length > 1 && <Sparkline values={trend} />}
     </Card>

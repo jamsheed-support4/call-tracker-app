@@ -14,7 +14,7 @@ Rules:
 - A miss more than 24h after a case's first miss starts a new case.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable, Optional
@@ -57,6 +57,7 @@ class CallRow:
 
 @dataclass
 class Case:
+    id: str  # the first missed call's id: stable across requests
     user_id: str
     phone_number: str  # as stored on the first missed call
     contact_name: Optional[str]
@@ -65,10 +66,21 @@ class Case:
     status: str = "waiting"
     callback_seconds: Optional[int] = None
     callback_connected: Optional[bool] = None
+    resolved_seconds: Optional[int] = None  # first miss -> resolving call (either kind)
+    events: list[CallRow] = field(default_factory=list)  # the misses, then the resolving call
 
 
 def _close_unresolved(case: Case, now: datetime) -> None:
     case.status = "not_called_back" if now - case.first_missed_at >= CASE_WINDOW else "waiting"
+
+
+def _since_first_miss(case: Case, call: CallRow) -> int:
+    return int((call.started_at - case.first_missed_at).total_seconds())
+
+
+def _resolve(case: Case, call: CallRow) -> None:
+    case.resolved_seconds = _since_first_miss(case, call)
+    case.events.append(call)
 
 
 def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
@@ -99,23 +111,25 @@ def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
                     open_case.attempts += 1
                 else:
                     open_case = Case(
+                        id=str(c.id),
                         user_id=c.user_id,
                         phone_number=c.phone_number,
                         contact_name=contact,
                         first_missed_at=c.started_at,
                     )
                     cases.append(open_case)
+                open_case.events.append(c)
             elif open_case is None:
                 continue  # e.g. an outgoing call before any miss: irrelevant
             elif d == "outgoing":
                 open_case.status = "called_back"
-                open_case.callback_seconds = int(
-                    (c.started_at - open_case.first_missed_at).total_seconds()
-                )
+                open_case.callback_seconds = _since_first_miss(open_case, c)
                 open_case.callback_connected = (c.duration_sec or 0) > 0
+                _resolve(open_case, c)
                 open_case = None
             elif d == "incoming" and (c.duration_sec or 0) > 0:
                 open_case.status = "customer_called_again"
+                _resolve(open_case, c)
                 open_case = None
 
         if open_case:
@@ -160,6 +174,9 @@ def summarise(cases: list[Case], agent_names: dict[str, str], now: datetime) -> 
             "missed_cases": len(mine),
             "called_back": len(mine_cb),
             "called_back_pct": _pct(len(mine_cb), len(mine)),
+            "connected_callbacks": sum(
+                1 for c in mine if c.status == "called_back" and c.callback_connected
+            ),
             "customer_called_again": count("customer_called_again", mine),
             "median_callback_seconds": _median(mine_cb),
             "waiting": count("waiting", mine),
@@ -187,6 +204,7 @@ def waiting_list(cases: list[Case], agent_names: dict[str, str], now: datetime) 
     waiting = sorted((c for c in cases if c.status == "waiting"), key=lambda c: c.first_missed_at)
     return [
         {
+            "id": c.id,
             "agent_id": c.user_id,
             "agent_name": agent_names.get(c.user_id),
             "customer_number": c.phone_number,
@@ -194,6 +212,44 @@ def waiting_list(cases: list[Case], agent_names: dict[str, str], now: datetime) 
             "first_missed_at": c.first_missed_at,
             "attempts": c.attempts,
             "waiting_seconds": int((now - c.first_missed_at).total_seconds()),
+            "events": _events(c),
         }
         for c in waiting
     ]
+
+
+def _events(case: Case) -> list[dict]:
+    return [
+        {
+            "call_id": str(e.id),
+            "at": e.started_at,
+            "type": _direction(e.direction),
+            "duration_sec": e.duration_sec or 0,
+        }
+        for e in case.events
+    ]
+
+
+def case_list(cases: list[Case], agent_names: dict[str, str], limit: int) -> dict:
+    """Newest cases first, at most `limit`, with each case's timeline."""
+    newest = sorted(cases, key=lambda c: (c.first_missed_at, c.id), reverse=True)[:limit]
+    return {
+        "cases_total": len(cases),
+        "cases": [
+            {
+                "id": c.id,
+                "agent_id": c.user_id,
+                "agent_name": agent_names.get(c.user_id),
+                "customer_number": c.phone_number,
+                "contact_name": c.contact_name,
+                "status": c.status,
+                "first_missed_at": c.first_missed_at,
+                "attempts": c.attempts,
+                "callback_seconds": c.callback_seconds,
+                "connected": c.callback_connected,
+                "resolved_seconds": c.resolved_seconds,
+                "events": _events(c),
+            }
+            for c in newest
+        ],
+    }

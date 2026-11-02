@@ -239,3 +239,58 @@ def test_waiting_list_ignores_date_range(client, agent):
 
     # The summary still follows from/to: the last hour holds no missed calls.
     assert report(client, agent, start=last_hour, end=now)["summary"]["missed_cases"] == 0
+
+
+def test_callback_connected_follows_duration(client, make_agent):
+    a, b = make_agent(), make_agent()
+    add_call(a, "missed", days_ago_at(3, 10, 0))
+    add_call(a, "outgoing", days_ago_at(3, 10, 5), duration=0)
+    add_call(b, "missed", days_ago_at(3, 10, 0))
+    add_call(b, "outgoing", days_ago_at(3, 10, 5), duration=40)
+
+    for agent, connected in ((a, False), (b, True)):
+        r = report(client, agent)
+        [case] = r["cases"]
+        assert case["status"] == "called_back"
+        assert case["connected"] is connected
+        assert case["callback_seconds"] == 300
+        assert r["per_agent"][0]["connected_callbacks"] == int(connected)
+        assert r["summary"]["connected_callbacks"] == int(connected)
+
+
+def test_case_events_in_time_order(client, agent):
+    times = [days_ago_at(2, 0, 37), days_ago_at(2, 0, 38), days_ago_at(2, 0, 42)]
+    # Insert out of order: the timeline must still come back sorted.
+    add_call(agent, "outgoing", days_ago_at(2, 9, 35), duration=130)
+    for t, d in zip(reversed(times), ("missed", "Rejected", "missed")):
+        add_call(agent, d, t)
+
+    r = report(client, agent)
+    assert r["cases_total"] == 1
+    [case] = r["cases"]
+    assert case["attempts"] == 3
+    events = case["events"]
+    assert [e["type"] for e in events] == ["missed", "rejected", "missed", "outgoing"]
+    stamps = [datetime.fromisoformat(e["at"]) for e in events]
+    assert stamps == sorted(stamps)
+    assert events[-1]["duration_sec"] == 130
+    assert case["id"] == events[0]["call_id"]
+    assert case["resolved_seconds"] == case["callback_seconds"] == (8 * 60 + 58) * 60
+
+
+def test_cases_respect_agent_and_range(client, make_agent):
+    a, b = make_agent(), make_agent()
+    add_call(a, "missed", days_ago_at(5, 10, 0), number="9000000001")
+    add_call(a, "missed", days_ago_at(2, 10, 0), number="9000000002")
+    add_call(b, "missed", days_ago_at(2, 10, 0), number="9000000003")
+
+    r = report(client, a)
+    assert r["cases_total"] == 2
+    assert {c["agent_id"] for c in r["cases"]} == {a[0]}
+    # Newest first.
+    assert [c["customer_number"] for c in r["cases"]] == ["9000000002", "9000000001"]
+
+    r = report(client, a, start=days_ago_at(3, 0, 0))
+    assert [c["customer_number"] for c in r["cases"]] == ["9000000002"]
+    r = report(client, a, start=days_ago_at(6, 0, 0), end=days_ago_at(4, 0, 0))
+    assert [c["customer_number"] for c in r["cases"]] == ["9000000001"]

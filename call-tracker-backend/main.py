@@ -1000,6 +1000,7 @@ def stats_summary(db: Session = Depends(get_db), admin: models.User = Depends(re
 
 
 MISSED_CALLBACK_DEFAULT_DAYS = 30
+MISSED_CALLBACK_CASE_LIMIT = 200  # newest cases returned with their timelines
 
 
 # Missed-call callback report (rules in missed_callbacks.py). Computed on request
@@ -1039,7 +1040,12 @@ def missed_callbacks_report(
     )
     if agent_id:
         q = q.filter(Call.user_id == agent_id)
-    rows = [missed_callbacks.CallRow(**r._asdict()) for r in q.all()]
+    # Times go out in India time, like the calls list. Converting the instant's
+    # zone changes no comparison the case logic makes.
+    rows = [
+        missed_callbacks.CallRow(**{**r._asdict(), "started_at": r.started_at.astimezone(IST)})
+        for r in q.all()
+    ]
 
     all_cases = missed_callbacks.build_cases(rows, now)
     cases = [c for c in all_cases if from_ <= c.first_missed_at <= to]
@@ -1050,8 +1056,7 @@ def missed_callbacks_report(
     ) if user_ids else {}
     report = missed_callbacks.summarise(cases, names, now)
     report["waiting"] = missed_callbacks.waiting_list(waiting, names, now)
-    for w in report["waiting"]:
-        w["first_missed_at"] = w["first_missed_at"].astimezone(IST)
+    report.update(missed_callbacks.case_list(cases, names, MISSED_CALLBACK_CASE_LIMIT))
     return report
 
 

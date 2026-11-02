@@ -355,11 +355,38 @@ export type MissedCallbackAgent = {
   called_back: number;
   called_back_pct: number; // 0..100
   customer_called_again: number;
+  connected_callbacks: number; // callbacks the customer answered
   median_callback_seconds: number | null;
   waiting: number;
 };
 
+// One call in a case's timeline: each miss, then the call that resolved it.
+export type CaseEvent = {
+  call_id: string;
+  at: string; // ISO with +05:30 offset
+  type: string; // missed / rejected / outgoing / incoming
+  duration_sec: number;
+};
+
+export type CaseStatus = "called_back" | "customer_called_again" | "not_called_back" | "waiting";
+
+export type MissedCase = {
+  id: string; // the first missed call's id
+  agent_id: string;
+  agent_name: string | null;
+  customer_number: string;
+  contact_name: string | null;
+  status: CaseStatus;
+  first_missed_at: string;
+  attempts: number;
+  callback_seconds: number | null;
+  connected: boolean | null; // set when called back: did the customer answer?
+  resolved_seconds: number | null; // first miss -> resolving call, either kind
+  events: CaseEvent[];
+};
+
 export type WaitingCallback = {
+  id: string; // same as the case id
   agent_id: string;
   agent_name: string | null;
   customer_number: string;
@@ -367,13 +394,16 @@ export type WaitingCallback = {
   first_missed_at: string; // ISO with +05:30 offset
   attempts: number;
   waiting_seconds: number;
+  events: CaseEvent[];
 };
 
 export type MissedCallbackReport = {
   summary: MissedCallbackSummary;
   buckets: MissedCallbackBuckets;
   per_agent: MissedCallbackAgent[];
-  waiting: WaitingCallback[]; // oldest first
+  waiting: WaitingCallback[]; // oldest first, last 24h whatever the range
+  cases: MissedCase[]; // newest first, capped (see cases_total)
+  cases_total: number;
 };
 
 export async function getMissedCallbacks(params: {
