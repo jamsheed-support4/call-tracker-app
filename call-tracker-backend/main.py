@@ -1024,28 +1024,32 @@ def missed_callbacks_report(
     if from_ > to:
         raise HTTPException(status_code=400, detail="'from' must be before 'to'")
 
+    # The waiting list ignores from/to: it is every case still open now, so the
+    # query also covers the last 24h (plus the 24h before, which can hold the
+    # first miss of a case those calls belong to).
+    window = missed_callbacks.CASE_WINDOW
     Call = models.Call
     q = db.query(
         Call.id, Call.user_id, Call.phone_number, Call.contact_name,
         Call.direction, Call.started_at, Call.duration_sec,
     ).filter(
         Call.phone_number.isnot(None),
-        Call.started_at >= from_ - missed_callbacks.CASE_WINDOW,
-        Call.started_at <= to + missed_callbacks.CASE_WINDOW,
+        Call.started_at >= min(from_, now - window) - window,
+        Call.started_at <= max(to + window, now),
     )
     if agent_id:
         q = q.filter(Call.user_id == agent_id)
     rows = [missed_callbacks.CallRow(**r._asdict()) for r in q.all()]
 
-    cases = [
-        c for c in missed_callbacks.build_cases(rows, now)
-        if from_ <= c.first_missed_at <= to
-    ]
-    user_ids = {c.user_id for c in cases}
+    all_cases = missed_callbacks.build_cases(rows, now)
+    cases = [c for c in all_cases if from_ <= c.first_missed_at <= to]
+    waiting = [c for c in all_cases if c.status == "waiting"]  # all under 24h old
+    user_ids = {c.user_id for c in cases + waiting}
     names = dict(
         db.query(models.User.id, models.User.name).filter(models.User.id.in_(user_ids)).all()
     ) if user_ids else {}
     report = missed_callbacks.summarise(cases, names, now)
+    report["waiting"] = missed_callbacks.waiting_list(waiting, names, now)
     for w in report["waiting"]:
         w["first_missed_at"] = w["first_missed_at"].astimezone(IST)
     return report

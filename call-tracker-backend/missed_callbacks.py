@@ -165,8 +165,6 @@ def summarise(cases: list[Case], agent_names: dict[str, str], now: datetime) -> 
             "waiting": count("waiting", mine),
         })
 
-    waiting = sorted((c for c in cases if c.status == "waiting"), key=lambda c: c.first_missed_at)
-
     return {
         "summary": {
             "missed_cases": len(cases),
@@ -180,16 +178,22 @@ def summarise(cases: list[Case], agent_names: dict[str, str], now: datetime) -> 
         },
         "buckets": buckets,
         "per_agent": per_agent,
-        "waiting": [
-            {
-                "agent_id": c.user_id,
-                "agent_name": agent_names.get(c.user_id),
-                "customer_number": c.phone_number,
-                "contact_name": c.contact_name,
-                "first_missed_at": c.first_missed_at,
-                "attempts": c.attempts,
-                "waiting_seconds": int((now - c.first_missed_at).total_seconds()),
-            }
-            for c in waiting
-        ],
+        "waiting": waiting_list(cases, agent_names, now),
     }
+
+
+def waiting_list(cases: list[Case], agent_names: dict[str, str], now: datetime) -> list[dict]:
+    """The cases in `cases` still waiting for a callback, oldest first."""
+    waiting = sorted((c for c in cases if c.status == "waiting"), key=lambda c: c.first_missed_at)
+    return [
+        {
+            "agent_id": c.user_id,
+            "agent_name": agent_names.get(c.user_id),
+            "customer_number": c.phone_number,
+            "contact_name": c.contact_name,
+            "first_missed_at": c.first_missed_at,
+            "attempts": c.attempts,
+            "waiting_seconds": int((now - c.first_missed_at).total_seconds()),
+        }
+        for c in waiting
+    ]

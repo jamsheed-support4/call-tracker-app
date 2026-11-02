@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   getAgents,
@@ -22,6 +22,8 @@ import { ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableStat
 import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
 import { formatCount, formatSpan, formatTime } from "@/app/_components/format";
 
+// Reload the report this often, quietly, while the tab is visible.
+const REFRESH_MS = 60_000;
 // Waiting longer than this turns a row red.
 const OVERDUE_SECONDS = 3600;
 // "All time" and open-ended custom ranges start here (the backend would
@@ -41,6 +43,18 @@ export default function MissedCallsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetch below
+  const [refresh, setRefresh] = useState(0); // bumped by the timer below
+  const silent = useRef(false); // true while the fetch is a background refresh
+
+  // Auto-refresh: re-run the report fetch every minute without a loading state.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      silent.current = true;
+      setRefresh((n) => n + 1);
+    }, REFRESH_MS);
+    return () => clearInterval(id);
+  }, []);
 
   // Load the agent list once for the filter dropdown.
   useEffect(() => {
@@ -53,8 +67,14 @@ export default function MissedCallsPage() {
   useEffect(() => {
     if (!ensureSession()) return; // no token / already expired → redirected to login
     let cancelled = false; // ignore responses for filters the user has already moved past
-    setLoading(true);
-    setError(null);
+    // A background refresh keeps what's on screen: no skeletons, and a failed
+    // refresh leaves the last good data up (the next tick tries again).
+    const background = silent.current && report !== null && error === null;
+    silent.current = false;
+    if (!background) {
+      setLoading(true);
+      setError(null);
+    }
     // Presets are resolved here, not in render, so "today" is read at fetch time.
     const [from, to] = resolveRange(preset, fromDate, toDate);
     getMissedCallbacks({
@@ -67,17 +87,21 @@ export default function MissedCallsPage() {
       })
       .catch((e) => {
         if (cancelled) return;
-        if (!isUnauthorized(e)) setError(e.message); // 401 → already redirecting
+        if (!isUnauthorized(e) && !background) setError(e.message); // 401 → already redirecting
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !background) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [preset, fromDate, toDate, agentId, retry]);
+    // report/error are read only to tell a refresh apart; they must not re-trigger the fetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset, fromDate, toDate, agentId, retry, refresh]);
 
-  const empty = !loading && report !== null && report.summary.missed_cases === 0;
+  // Nothing missed in the range and nobody waiting (the waiting list ignores the range).
+  const empty =
+    !loading && report !== null && report.summary.missed_cases === 0 && report.waiting.length === 0;
 
   return (
     <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
@@ -172,8 +196,8 @@ function Tiles({ report }: { report: MissedCallbackReport | null }) {
       />
       <StatCard
         label="Waiting now"
-        value={s ? formatCount(s.waiting) : "…"}
-        alert={!!s && s.waiting > 0}
+        value={report ? formatCount(report.waiting.length) : "…"}
+        alert={!!report && report.waiting.length > 0}
       />
     </div>
   );
@@ -317,7 +341,10 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
-        <h2 className="text-h4 text-ink">Waiting for callback</h2>
+        <div>
+          <h2 className="text-h4 text-ink">Waiting for callback</h2>
+          <p className="text-small text-muted">All customers still waiting, from the last 24 hours</p>
+        </div>
         <span className="text-body text-muted">Oldest first · red after 1 h</span>
       </div>
       <div className="mt-[20px] overflow-x-auto">

@@ -224,3 +224,18 @@ def test_from_to_filter_on_first_miss(client, agent):
 
     r = report(client, agent, start=days_ago_at(3, 0, 0))
     assert r["summary"]["missed_cases"] == 1
+
+
+def test_waiting_list_ignores_date_range(client, agent):
+    now = datetime.now(IST)
+    add_call(agent, "missed", now - timedelta(hours=18))
+
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    last_hour = now - timedelta(hours=1)
+    for start in (today, last_hour):
+        r = report(client, agent, start=start, end=now)
+        assert len(r["waiting"]) == 1, start
+        assert 18 * 3600 - 5 <= r["waiting"][0]["waiting_seconds"] <= 18 * 3600 + 60
+
+    # The summary still follows from/to: the last hour holds no missed calls.
+    assert report(client, agent, start=last_hour, end=now)["summary"]["missed_cases"] == 0
