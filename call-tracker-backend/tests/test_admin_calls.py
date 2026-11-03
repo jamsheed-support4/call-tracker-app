@@ -60,11 +60,25 @@ def test_filter_user(api, admin, sample_calls):
     assert order(api, admin, s, user_id=str(uuid.uuid4())) == ([], 0)
 
 
-def test_filter_direction_is_exact_and_case_sensitive(api, admin, sample_calls):
+def test_filter_direction_is_exact_value_any_case(api, admin, sample_calls, new_agent):
     s = sample_calls
     assert order(api, admin, s, direction="missed") == (["c3"], 1)
     assert order(api, admin, s, direction="outgoing") == (["c4", "c1"], 2)
-    assert order(api, admin, s, direction="Missed") == ([], 0)
+    assert order(api, admin, s, direction="Missed") == (["c3"], 1)
+    assert order(api, admin, s, direction="OUTGOING") == (["c4", "c1"], 2)
+    assert order(api, admin, s, direction="miss") == ([], 0)  # whole value, not a substring
+
+
+def test_filter_direction_any_case_in_data_and_export(api, admin, agent):
+    upper = add_call(agent, "MISSED", ist(2026, 2, 3), 0)
+    mixed = add_call(agent, "Missed", ist(2026, 2, 2), 0)
+    add_call(agent, "rejected", ist(2026, 2, 1), 0)  # a separate value
+    add_call(agent, " missed ", ist(2026, 1, 31), 0)  # not the exact value
+    body = calls(api, admin, direction="missed")
+    assert [i["id"] for i in body["items"]] == [upper, mixed]
+    assert calls(api, admin, direction="rejected")["total"] == 1
+    rows = rows_of(export(api, admin, direction="mIsSeD"))
+    assert [r[3] for r in rows[1:]] == ["MISSED", "Missed"]
 
 
 @pytest.mark.parametrize("term,expected", [

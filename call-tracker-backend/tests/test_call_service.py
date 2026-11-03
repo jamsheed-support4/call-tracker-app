@@ -216,9 +216,22 @@ def test_filter_malformed_agent(db, people):
     assert e.value.message == "user_id must be a valid UUID"
 
 
-def test_filter_direction_is_exact(db, people):
+def test_filter_direction_is_exact_value_any_case(db, people):
     assert matching(db, people, direction="missed") == ["c3"]
-    assert matching(db, people, direction="Missed") == []
+    assert matching(db, people, direction="Missed") == ["c3"]
+    assert matching(db, people, direction="MISSED") == ["c3"]
+    assert matching(db, people, direction="miss") == []
+    assert matching(db, people, direction="rejected") == []  # separate from missed
+    assert matching(db, people, direction=" missed ") == []  # not trimmed
+
+
+def test_filter_direction_matches_stored_value_in_any_case(db, make_agent):
+    a = make_agent()
+    ids = {d: add_call(a, d) for d in ("MISSED", "Missed", "rejected", "Rejected")}
+    got = {c.id for c in call_service.filter_calls(db, direction="missed")}
+    assert got == {ids["MISSED"], ids["Missed"]}
+    got = {c.id for c in call_service.filter_calls(db, direction="REJECTED")}
+    assert got == {ids["rejected"], ids["Rejected"]}
 
 
 @pytest.mark.parametrize("term,expected", [

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
@@ -129,7 +129,7 @@ class CallFilters:
     """Which calls to include. Every field is optional; None (or a blank
     search) means "don't filter on this"."""
     user_id: Optional[Union[str, uuid.UUID]] = None  # the agent
-    direction: Optional[str] = None                   # exact, case-sensitive
+    direction: Optional[str] = None                   # exact value, any case
     search: Optional[str] = None                      # phone or contact substring
     start_date: Optional[datetime] = None             # inclusive; naive = IST
     end_date: Optional[datetime] = None               # inclusive; naive = IST
@@ -139,7 +139,9 @@ class CallFilters:
         if self.user_id:
             q = q.filter(models.Call.user_id == _uuid(self.user_id, "user_id"))
         if self.direction:
-            q = q.filter(models.Call.direction == self.direction)
+            # Whole value, case-insensitive: "missed" matches "Missed" but not
+            # "rejected" or " missed ". Both sides lowered by Postgres, so they agree.
+            q = q.filter(func.lower(models.Call.direction) == func.lower(self.direction))
         if self.search and self.search.strip():
             # Escape LIKE wildcards so "%" or "_" in the search box match literally.
             term = self.search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
