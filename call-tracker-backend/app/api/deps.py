@@ -10,6 +10,8 @@ from app.core.security import (
     ALGORITHM, CLAIM_DEVICE_ID, CLAIM_DEVICE_SESSION, SECRET_KEY,
 )
 from app.db.session import SessionLocal
+from app.services import device_service
+from app.services.errors import Unauthorized
 
 
 def require_uuid(value: str, name: str) -> str:
@@ -44,13 +46,6 @@ def get_current_user(
         detail="Invalid or expired token",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    # Distinct message for a valid token belonging to a phone that is no longer the
-    # user's active device, so the app can tell "re-pair me" from "bad token".
-    device_error = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="This device is no longer the active device for this account",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id = payload.get("sub")
@@ -64,25 +59,22 @@ def get_current_user(
     if user is None or not user.is_active:
         raise cred_error
 
-    # --- device binding ---
-    # Only tokens that actually carry the claims are checked. Tokens issued before
-    # device binding existed, and every admin token, have no claims and fall
-    # straight through to the behaviour above.
-    claimed_device = payload.get(CLAIM_DEVICE_ID)
-    claimed_session = payload.get(CLAIM_DEVICE_SESSION)
-    if claimed_device or claimed_session:
-        # Newest device wins: pairing a new phone moves current_device_id and
-        # rotates the device's session, so the previous phone's token stops here.
-        if claimed_device and str(user.current_device_id or "") != str(claimed_device):
-            raise device_error
-        if claimed_session:
-            session_on_record = (
-                db.query(models.Device.session_token)
-                .filter(models.Device.id == (claimed_device or user.current_device_id))
-                .scalar()
-            )
-            if not session_on_record or session_on_record != claimed_session:
-                raise device_error
+    # --- device binding ("newest device wins") ---
+    # Tokens without device claims (admin tokens, pre-binding agent tokens) pass.
+    # A stale one gets its own message, so the app can tell "re-pair me" from
+    # "bad token".
+    try:
+        device_service.check_device_binding(
+            db, user,
+            claimed_device=payload.get(CLAIM_DEVICE_ID),
+            claimed_session=payload.get(CLAIM_DEVICE_SESSION),
+        )
+    except Unauthorized as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=e.message,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from e
 
     return user
 

@@ -24,3 +24,7 @@ class ValidationFailed(ServiceError):
 
 class Conflict(ServiceError):
     """The request clashes with existing data (e.g. email taken, agent has calls)."""
+
+
+class Unauthorized(ServiceError):
+    """The caller's credential is not accepted (e.g. bad connect code, stale device token)."""

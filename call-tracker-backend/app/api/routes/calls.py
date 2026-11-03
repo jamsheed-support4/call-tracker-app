@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -8,6 +6,7 @@ from app import models
 from app.api.deps import get_current_user, get_db, require_uuid
 from app.core.constants import IST, is_no_recording_direction
 from app.schemas.calls import BatchIn
+from app.services import device_service
 
 router = APIRouter()
 
@@ -83,13 +82,7 @@ def sync_heartbeat(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    now = datetime.now(timezone.utc)
-    updated = (
-        db.query(models.Device)
-        .filter(models.Device.user_id == user.id)
-        .update({models.Device.last_synced_at: now}, synchronize_session=False)
-    )
-    db.commit()
-    if not updated:  # no registered device yet — nothing to record
+    synced_at = device_service.record_heartbeat(db, user)
+    if synced_at is None:  # no registered device yet — nothing to record
         return {"status": "no_device", "synced_at": None}
-    return {"status": "ok", "synced_at": now.astimezone(IST)}
+    return {"status": "ok", "synced_at": synced_at.astimezone(IST)}
