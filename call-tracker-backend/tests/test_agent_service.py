@@ -327,7 +327,7 @@ def test_list_and_delete_agree_on_zero(db, make_user):
 def skip_email_check(monkeypatch):
     """Simulate a concurrent request: the early check sees no clash, but by
     commit time another user holds the email."""
-    monkeypatch.setattr(agent_service, "_email_taken", lambda *a, **kw: False)
+    monkeypatch.setattr(agent_service, "email_taken", lambda *a, **kw: False)
 
 
 def test_create_email_race_is_conflict(db, make_user, skip_email_check):
@@ -355,3 +355,43 @@ def test_other_integrity_errors_are_not_reported_as_email(db, make_user, monkeyp
     monkeypatch.setattr(agent_service.connect_code, "unique_code", lambda db: taken_code)
     with pytest.raises(IntegrityError):
         agent_service.create_agent(db, "Asha", "asha@x.test", None)
+
+
+# ---------- emails: stored lowercase, compared ignoring case ----------
+
+def test_create_clashes_with_legacy_mixed_case_email(db, make_user):
+    make_user(email="Legacy@X.test")  # a row written before normalisation
+    with pytest.raises(Conflict):
+        agent_service.create_agent(db, "Asha", "legacy@x.test", None)
+
+
+def test_update_clashes_with_legacy_mixed_case_email(db, make_user):
+    make_user(email="Legacy@X.test")
+    a = make_user()
+    with pytest.raises(Conflict):
+        agent_service.update_agent(db, uuid.UUID(a.id), name="X", email="LEGACY@x.TEST")
+
+
+def test_update_lowercases_own_legacy_mixed_case_email(db, make_user):
+    a = make_user(email="Mine@X.test")
+    agent, _ = agent_service.update_agent(db, uuid.UUID(a.id), name="X", email="Mine@X.test")
+    assert fresh(a.id).email == "mine@x.test"
+
+
+def test_create_admin_script_lowercases_and_checks_case_insensitively(db, make_user, monkeypatch):
+    from scripts import create_admin
+
+    answers = iter(["Root", "  Root@Example.COM ", PASSWORD])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    create_admin.main()
+    s = SessionLocal()
+    try:
+        row = s.query(models.User).filter(models.User.role == "admin").one()
+        assert row.email == "root@example.com"
+    finally:
+        s.close()
+
+    answers = iter(["Again", "ROOT@example.com", PASSWORD])
+    with pytest.raises(SystemExit):
+        create_admin.main()
+    assert user_count() == 1

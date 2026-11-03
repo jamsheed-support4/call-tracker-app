@@ -17,6 +17,7 @@ from app.core.constants import MIN_PASSWORD_LENGTH
 from app.core.security import hash_password
 from app.services import connect_code
 from app.services.errors import Conflict, NotFound, ValidationFailed
+from app.services.user_email import email_taken, normalize_email
 
 PASSWORD_TOO_SHORT = f"Password must be at least {MIN_PASSWORD_LENGTH} characters"
 EMAIL_TAKEN = "A user with this email already exists"
@@ -33,19 +34,10 @@ def _check_password(password: Optional[str]) -> None:
         raise ValidationFailed(PASSWORD_TOO_SHORT)
 
 
-def _email_taken(db: Session, email: str, exclude_id: Optional[str] = None) -> bool:
-    """Whether another user already has this email. A friendly early check;
-    the DB constraint is the real guarantee (see _commit_user)."""
-    q = db.query(models.User.id).filter(models.User.email == email)
-    if exclude_id is not None:
-        q = q.filter(models.User.id != exclude_id)
-    return q.first() is not None
-
-
 def _commit_user(db: Session) -> None:
     """Commit a user insert/update, turning an email clash into Conflict.
 
-    Two requests with the same email can both pass _email_taken before either
+    Two requests with the same email can both pass email_taken() before either
     commits; the second then hits users_email_key. Any other integrity error
     is not ours to explain and is re-raised.
     """
@@ -98,13 +90,14 @@ def create_agent(db: Session, name: str, email: str, password: Optional[str]) ->
     # One supplied anyway still has to meet the minimum length.
     _check_password(password)
 
-    # Don't allow duplicate emails.
-    if _email_taken(db, email.lower()):
+    # Don't allow duplicate emails (case-insensitive; stored lowercase).
+    email = normalize_email(email)
+    if email_taken(db, email):
         raise Conflict(EMAIL_TAKEN)
 
     new_agent = models.User(
         name=name,
-        email=email.lower(),
+        email=email,
         password_hash=hash_password(password) if password else None,
         role="agent",
         is_active=True,
@@ -158,8 +151,8 @@ def update_agent(
     _check_password(password)
 
     # The new email must not belong to a DIFFERENT user.
-    email = email.lower()
-    if _email_taken(db, email, exclude_id=agent.id):
+    email = normalize_email(email)
+    if email_taken(db, email, exclude_id=agent.id):
         raise Conflict(EMAIL_TAKEN)
 
     agent.name = name

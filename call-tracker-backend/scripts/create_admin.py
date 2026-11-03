@@ -2,11 +2,12 @@ import sys
 from app.db.session import SessionLocal
 from app import models
 from app.core.security import hash_password
+from app.services.user_email import email_taken, normalize_email
 
 def main():
     print("=== Create Admin User ===")
     name = input("Name: ").strip()
-    email = input("Email: ").strip().lower()
+    email = normalize_email(input("Email: ").strip())
     password = input("Password: ").strip()
 
     if not (name and email and password):
@@ -15,8 +16,7 @@ def main():
 
     db = SessionLocal()
     try:
-        existing = db.query(models.User).filter(models.User.email == email).first()
-        if existing:
+        if email_taken(db, email):
             print(f"A user with email {email} already exists.")
             sys.exit(1)
 

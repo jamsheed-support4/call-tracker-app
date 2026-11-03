@@ -143,7 +143,7 @@ def test_list_counts_calls_on_agents_device_like_delete(api, admin, new_agent, m
 def test_create_and_update_email_race_is_400(api, admin, make_user, monkeypatch):
     # Another request takes the email between the early check and the commit.
     from app.services import agent_service
-    monkeypatch.setattr(agent_service, "_email_taken", lambda *a, **kw: False)
+    monkeypatch.setattr(agent_service, "email_taken", lambda *a, **kw: False)
     make_user(role="agent", email="taken@x.test")
     res = api.post("/admin/agents", headers=admin.headers,
                    json={"name": "Asha", "email": "taken@x.test"})
@@ -151,6 +151,13 @@ def test_create_and_update_email_race_is_400(api, admin, make_user, monkeypatch)
     other = make_user(role="agent")
     res = api.put(f"/admin/agents/{other.id}", headers=admin.headers,
                   json={"name": "X", "email": "taken@x.test"})
+    assert (res.status_code, res.json()) == (400, EMAIL_TAKEN)
+
+
+def test_create_duplicate_check_ignores_stored_case(api, admin, make_user):
+    make_user(role="agent", email="Legacy@X.test")  # written before normalisation
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "Asha", "email": "legacy@x.test"})
     assert (res.status_code, res.json()) == (400, EMAIL_TAKEN)
 
 
