@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app import models
-from app.api.routes.admin_calls import EXPORT_HEADER, csv_safe
+from app.services.call_service import EXPORT_HEADER, csv_safe
 from app.core.constants import IST
 from app.db.session import SessionLocal
 from conftest import add_call, ist
@@ -218,11 +218,11 @@ def test_export_direction_is_escaped(api, admin, agent, direction):
 
 
 def test_export_every_cell_is_escaped(api, admin, new_agent, monkeypatch):
-    from app.api.routes import admin_calls
+    from app.services import call_service
 
     seen = []
-    real = admin_calls.csv_safe
-    monkeypatch.setattr(admin_calls, "csv_safe", lambda v: seen.append(v) or real(v))
+    real = call_service.csv_safe
+    monkeypatch.setattr(call_service, "csv_safe", lambda v: seen.append(v) or real(v))
     add_call(new_agent(name="Asha"), "outgoing", ist(2026, 1, 10, 9, 0), 125, "+911", "Ravi",
              status="uploaded")
     rows_of(export(api, admin))

@@ -22,6 +22,10 @@ class ValidationFailed(ServiceError):
     """The input is well-formed but breaks a rule (e.g. password too short)."""
 
 
+class Forbidden(ServiceError):
+    """The thing exists but belongs to someone else (e.g. another agent's device)."""
+
+
 class Conflict(ServiceError):
     """The request clashes with existing data (e.g. email taken, agent has calls)."""
 
