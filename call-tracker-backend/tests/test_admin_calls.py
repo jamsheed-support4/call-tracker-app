@@ -209,12 +209,23 @@ def test_export_escapes_agent_and_contact(api, admin, new_agent):
     assert row[2] == "'+cmd (+911)"
 
 
-def test_export_direction_is_not_escaped(api, admin, agent):
-    # SUSPECTED BUG (pinned): direction comes from the phone app unvalidated and
-    # is written to the CSV without csv_safe, so a formula survives.
-    add_call(agent, direction="=1+1")
+@pytest.mark.parametrize("direction", ["=1+1", "+cmd", "-2", "@SUM(A1)", "\tx", "\rx"])
+def test_export_direction_is_escaped(api, admin, agent, direction):
+    add_call(agent, direction=direction)
     [row] = rows_of(export(api, admin))[1:]
-    assert row[3] == "=1+1"
+    assert row[3] == "'" + direction
+
+
+def test_export_every_cell_is_escaped(api, admin, new_agent, monkeypatch):
+    from app.api.routes import admin_calls
+
+    seen = []
+    real = admin_calls.csv_safe
+    monkeypatch.setattr(admin_calls, "csv_safe", lambda v: seen.append(v) or real(v))
+    add_call(new_agent(name="Asha"), "outgoing", ist(2026, 1, 10, 9, 0), 125, "+911", "Ravi",
+             status="uploaded")
+    rows_of(export(api, admin))
+    assert seen == ["2026-01-10 09:00", "Asha", "Ravi (+911)", "outgoing", "2:05", "Yes"]
 
 
 def test_export_negative_duration_shows_zero(api, admin, agent):

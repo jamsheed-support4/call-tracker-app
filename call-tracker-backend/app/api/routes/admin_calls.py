@@ -115,14 +115,16 @@ def export_row(call: models.Call, agent_name: Optional[str]) -> list[str]:
     name = call.contact_name or "Unknown"
     contact = f"{name} ({call.phone_number})" if call.phone_number else name
     sec = max(call.duration_sec or 0, 0)
-    return [
+    # Every cell goes through csv_safe: direction (and anything else) can come
+    # straight from the phone app.
+    return [csv_safe(cell) for cell in (
         started,
-        csv_safe(agent_name or ""),
-        csv_safe(contact),
+        agent_name or "",
+        contact,
         call.direction or "",
         f"{sec // 60}:{sec % 60:02d}",
         "Yes" if call.recording_status == "uploaded" else "No",
-    ]
+    )]
 
 
 # Same filters as /admin/calls, no pagination: every matching call as a CSV download.
