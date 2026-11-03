@@ -35,6 +35,9 @@ def upload_recording(
     )
     if not call:
         raise HTTPException(status_code=404, detail="Call not found")
+    # Only the agent the call is attributed to may attach (or replace) its audio.
+    if call.user_id != user.id:
+        raise HTTPException(status_code=403, detail="This call belongs to another user")
 
     # Save the audio file to cloud storage (Supabase), named by call id.
     # AMR/3GP recordings get transcoded to M4A first — browsers can't play them,

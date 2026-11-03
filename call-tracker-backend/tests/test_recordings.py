@@ -125,14 +125,24 @@ def test_upload_malformed_device_id_is_500(api_no_raise, agent):
     assert res.status_code == 500
 
 
-def test_agent_can_upload_to_another_agents_call(api, new_agent, fake_storage):
-    # SUSPECTED BUG (pinned): the call is not checked against the caller, so any
-    # logged-in user can overwrite any call's recording given its device/call ids.
+def test_cannot_upload_to_another_agents_call(api, admin, new_agent, fake_storage):
     a, b = new_agent(), new_agent()
     call_id = add_call(a, client_call_id="mine")
-    res = upload(api, b, "mine", device_id=a.device_id, data=b"evil")
-    assert res.status_code == 200
-    assert fake_storage.files[f"{call_id}.m4a"][0] == b"evil"
+    for caller in (b, admin):
+        res = upload(api, caller, "mine", device_id=a.device_id, data=b"evil")
+        assert res.status_code == 403
+        assert res.json() == {"detail": "This call belongs to another user"}
+    assert fake_storage.files == {}
+    assert recordings_for(call_id) == []
+    assert call_status(call_id) == "pending"
+
+
+def test_cannot_replace_another_agents_recording(api, new_agent, fake_storage):
+    a, b = new_agent(), new_agent()
+    call_id = add_call(a, client_call_id="mine")
+    assert upload(api, a, "mine", data=b"real").status_code == 200
+    assert upload(api, b, "mine", device_id=a.device_id, data=b"evil").status_code == 403
+    assert fake_storage.files == {f"{call_id}.m4a": (b"real", "audio/mp4")}
 
 
 # ---------- pending ----------
