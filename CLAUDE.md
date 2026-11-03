@@ -59,7 +59,9 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   DB unique constraint `uq_device_call` on `(device_id, client_call_id)` plus
   `on_conflict_do_nothing` — the app can resend safely. The app tracks a
   **watermark** (`last_synced_id`) and only reads calls newer than it;
-  `CallLogReader.DEFAULT_LIMIT` caps a single read.
+  `CallLogReader.DEFAULT_LIMIT` (200) caps a single read, and each read is
+  sent as one batch. The backend rejects batches over 2000 calls with a 422
+  (`MAX_BATCH_CALLS` in `call_service.py`).
 - **Recordings:** uploaded via `POST /recordings/upload` to Supabase; the DB
   stores only the storage key, never the audio. Playback streams via
   `GET /admin/calls/{id}/recording`. "Upload-once": the batch response's
@@ -111,8 +113,6 @@ that way.
   tries to create tables that already exist. Afterwards, delete
   `app/db/migrations.py`, which is kept unused for reference.
 
-- `DEFAULT_LIMIT` in the Android app is set low (testing) — set to ~200 for
-  production.
 - Agent app tokens being made long-lived / "log in once" (in progress);
   admin tokens stay short (~12h).
 - Move storage from Supabase (1 GB free) to Cloudflare R2 / company storage
