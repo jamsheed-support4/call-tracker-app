@@ -25,18 +25,18 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
     # Password login is for admins only. Agents pair their phone with a connect
     # code (POST /devices/connect), which issues a device-bound token; a password
     # token would not be device-bound and would escape "newest device wins".
-    # An agent, a missing password or a wrong one all fail the same way, so the
-    # response doesn't reveal which accounts are agents.
+    # An agent, a disabled account, a missing password or a wrong one all fail
+    # the same way, so the response never reveals which accounts are agents,
+    # which are disabled, or that a disabled account's password was right.
     if (
         not user
         or user.role == "agent"
         or not user.password_hash
         or not verify_password(form.password, user.password_hash)
+        or not user.is_active
     ):
         rate_limit.record_failure(ip)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
-    if not user.is_active:
-        raise HTTPException(status_code=403, detail="Account disabled")
     token = create_token(user_id=user.id, role=user.role)
     rate_limit.reset(ip)
     return {

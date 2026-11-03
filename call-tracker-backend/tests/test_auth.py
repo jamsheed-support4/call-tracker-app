@@ -112,15 +112,22 @@ def test_login_agent_without_password_cannot_log_in(api, make_user):
     assert res.json() == {"detail": "Incorrect email or password"}
 
 
-def test_login_disabled_user(api, make_user):
+def test_login_disabled_user_same_401_as_wrong_password(api, make_user):
     a = make_user(role="admin", is_active=False)
-    res = login(api, a.email, PASSWORD)
-    assert res.status_code == 403
-    assert res.json() == {"detail": "Account disabled"}
-    # Wrong password on a disabled account is still the generic 401.
-    res = login(api, a.email, "wrong-password")
-    assert res.status_code == 401
-    assert res.json() == {"detail": "Incorrect email or password"}
+    right = login(api, a.email, PASSWORD)
+    wrong = login(api, a.email, "wrong-password")
+    for res in (right, wrong):
+        assert res.status_code == 401
+        assert res.json() == {"detail": "Incorrect email or password"}
+        assert "access_token" not in res.json()
+    assert right.headers.get("www-authenticate") == wrong.headers.get("www-authenticate")
+
+
+def test_login_disabled_user_attempts_count_toward_throttle(api, make_user, admin):
+    off = make_user(role="admin", is_active=False)
+    for _ in range(5):
+        login(api, off.email, PASSWORD)
+    assert login(api, "admin@test.local", PASSWORD).status_code == 429
 
 
 def test_login_missing_fields_is_422(api):
