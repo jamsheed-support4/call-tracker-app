@@ -61,3 +61,249 @@ from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 
 command.upgrade(Config(os.path.join(BACKEND_DIR, "alembic.ini")), "head")
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures for the API tests.
+#
+# These go through the real auth (real JWTs, no dependency overrides), so they
+# pin the behaviour of get_current_user / require_admin too. Imported here,
+# after the env vars above are set, so the app binds to the test database.
+# ---------------------------------------------------------------------------
+import uuid  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import main as app_main  # noqa: E402
+from app import models  # noqa: E402
+from app.core import rate_limit  # noqa: E402
+from app.core.constants import IST  # noqa: E402
+from app.core.security import create_token, hash_password  # noqa: E402
+from app.db.session import SessionLocal, engine  # noqa: E402
+from app.services import connect_code as connect_code_service  # noqa: E402
+from app.storage import storage  # noqa: E402
+
+PASSWORD = "correct-horse-1"
+
+
+def _wipe_db():
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE recordings, calls, devices, users CASCADE"))
+
+
+def _reset_rate_limit():
+    with rate_limit._lock:
+        rate_limit._failures.clear()
+        rate_limit._blocked_until.clear()
+
+
+@pytest.fixture
+def clean_db():
+    """Empty tables and a fresh login throttle before (and after) the test,
+    so aggregate endpoints see only the test's own data."""
+    _wipe_db()
+    _reset_rate_limit()
+    yield
+    _wipe_db()
+    _reset_rate_limit()
+
+
+class FakeStorage:
+    """In-memory stand-in for the S3 bucket."""
+
+    def __init__(self):
+        self.files: dict[str, tuple[bytes, str]] = {}  # key -> (data, content_type)
+
+    def upload_file(self, key, data, content_type="audio/mp4"):
+        self.files[key] = (data, content_type)
+
+    def download_file(self, key):
+        if key not in self.files:
+            raise KeyError(key)  # boto raises NoSuchKey; the route catches any Exception
+        return self.files[key][0]
+
+
+@pytest.fixture(autouse=True)
+def fake_storage(monkeypatch):
+    """Every test gets a fake bucket: no test can ever reach real storage."""
+    fake = FakeStorage()
+    monkeypatch.setattr(storage, "upload_file", fake.upload_file)
+    monkeypatch.setattr(storage, "download_file", fake.download_file)
+    return fake
+
+
+@pytest.fixture
+def api(clean_db):
+    app_main.app.dependency_overrides.clear()
+    return TestClient(app_main.app)
+
+
+@pytest.fixture
+def api_no_raise(clean_db):
+    """Client that returns unhandled errors as HTTP 500 instead of raising."""
+    app_main.app.dependency_overrides.clear()
+    return TestClient(app_main.app, raise_server_exceptions=False)
+
+
+@pytest.fixture(scope="session")
+def password_hash():
+    return hash_password(PASSWORD)  # bcrypt is slow: hash once per run
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def make_user(clean_db, password_hash):
+    """Insert a user directly. Agents get a connect code, admins don't."""
+
+    def make(role="agent", name=None, email=None, with_password=True, is_active=True):
+        tag = uuid.uuid4().hex[:8]
+        db = SessionLocal()
+        try:
+            user = models.User(
+                name=name or f"{role.title()} {tag}",
+                email=email or f"{role}-{tag}@test.local",
+                password_hash=password_hash if with_password else None,
+                role=role,
+                is_active=is_active,
+                connect_code=connect_code_service.unique_code(db) if role == "agent" else None,
+            )
+            db.add(user)
+            db.commit()
+            return SimpleNamespace(
+                id=user.id, name=user.name, email=user.email, role=role,
+                connect_code=user.connect_code,
+                password=PASSWORD if with_password else None,
+            )
+        finally:
+            db.close()
+
+    return make
+
+
+@pytest.fixture
+def admin(make_user):
+    """An admin with a token exactly like /auth/login issues (12h expiry)."""
+    a = make_user(role="admin", name="Admin", email="admin@test.local")
+    a.token = create_token(user_id=a.id, role="admin")
+    a.headers = bearer(a.token)
+    return a
+
+
+@pytest.fixture
+def admin_headers(admin):
+    return admin.headers
+
+
+@pytest.fixture
+def new_agent(api, make_user):
+    """Create an agent and pair a phone with their connect code (the real
+    onboarding flow). Returns ids, connect code and the device-bound token."""
+
+    def make(name=None, **kw):
+        a = make_user(role="agent", name=name, **kw)
+        res = api.post("/devices/connect", json={
+            "connect_code": a.connect_code,
+            "device": {"brand": "samsung", "model": "SM-A15", "android_version": "14"},
+        })
+        assert res.status_code == 200, res.text
+        body = res.json()
+        a.token = body["access_token"]
+        a.headers = bearer(a.token)
+        a.device_id = body["device_id"]
+        return a
+
+    return make
+
+
+@pytest.fixture
+def agent(new_agent):
+    return new_agent(name="Asha")
+
+
+@pytest.fixture
+def agent_headers(agent):
+    return agent.headers
+
+
+def set_active(user_id, active):
+    db = SessionLocal()
+    db.query(models.User).filter(models.User.id == user_id).update({models.User.is_active: active})
+    db.commit()
+    db.close()
+
+
+def add_device(user_id, **fields):
+    """A bare device row (no pairing session), for users made with make_user."""
+    db = SessionLocal()
+    d = models.Device(user_id=user_id, **fields)
+    db.add(d)
+    db.commit()
+    device_id = d.id
+    db.close()
+    return device_id
+
+
+def add_call(agent, direction="outgoing", started_at=None, duration=60,
+             number="+919800000001", contact_name=None, status=None,
+             created_at=None, client_call_id=None, device_id=None, user_id=None):
+    """Insert a call directly (status defaults to what /calls/batch would set)."""
+    db = SessionLocal()
+    call = models.Call(
+        device_id=device_id or agent.device_id,
+        user_id=user_id or agent.id,
+        client_call_id=client_call_id or uuid.uuid4().hex,
+        phone_number=number,
+        contact_name=contact_name,
+        direction=direction,
+        started_at=started_at or datetime.now(timezone.utc) - timedelta(hours=2),
+        duration_sec=duration,
+        recording_status=status or ("pending" if duration > 0 else "not_needed"),
+    )
+    if created_at is not None:
+        call.created_at = created_at
+    db.add(call)
+    db.commit()
+    call_id = call.id
+    db.close()
+    return call_id
+
+
+def add_recording(call_id, storage_key, mime_type="audio/mp4", size=4):
+    db = SessionLocal()
+    db.add(models.Recording(call_id=call_id, storage_key=storage_key,
+                            mime_type=mime_type, size_bytes=size))
+    db.query(models.Call).filter(models.Call.id == call_id).update(
+        {models.Call.recording_status: "uploaded"})
+    db.commit()
+    db.close()
+
+
+def ist(y, mo, d, h=0, mi=0):
+    return datetime(y, mo, d, h, mi, tzinfo=IST)
+
+
+@pytest.fixture
+def sample_calls(new_agent):
+    """Two agents, five calls on fixed January 2026 dates (IST).
+
+    Used by the calls list / export / stats tests. Returns the agents and a
+    name -> call id map. c1 and c5 share a duration (sort tie-break)."""
+    asha = new_agent(name="Asha")
+    binu = new_agent(name="Binu")
+    ids = {
+        "c1": add_call(asha, "outgoing", ist(2026, 1, 10, 9, 0), 125, "+919800000001",
+                       "Ravi Kumar", status="uploaded"),
+        "c2": add_call(asha, "incoming", ist(2026, 1, 11, 10, 30), 30, "+919800000002", None),
+        "c3": add_call(asha, "missed", ist(2026, 1, 12, 11, 0), 0, "+919800000003",
+                       "50% Off_Shop"),
+        "c4": add_call(binu, "outgoing", ist(2026, 1, 13, 12, 0), 600, "+919800000004",
+                       '=HYPERLINK("x")', status="uploaded"),
+        "c5": add_call(binu, "incoming", ist(2026, 1, 14, 23, 45), 125, "+919811111111",
+                       "Meena"),
+    }
+    return SimpleNamespace(asha=asha, binu=binu, ids=ids)

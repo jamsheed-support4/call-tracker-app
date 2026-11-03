@@ -1,0 +1,334 @@
+"""GET /admin/stats, /admin/stats/summary, /admin/stats/missed-callbacks and
+/admin/health: a known dataset in, exact numbers out."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app import models
+from app.api.routes.admin_health import recording_badge, sync_badge
+from app.core.constants import IST
+from app.db.session import SessionLocal
+from conftest import add_call, add_device
+
+
+def get(api, admin, path, **params):
+    res = api.get(path, headers=admin.headers, params=params)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+# ---------- /admin/stats ----------
+
+def test_stats_per_agent_totals(api, admin, sample_calls):
+    s = sample_calls
+    body = get(api, admin, "/admin/stats")
+    assert sorted(body, key=lambda r: r["total_calls"]) == [
+        {"user_id": s.binu.id, "total_calls": 2, "total_minutes": 12.1},  # 725 s
+        {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6},   # 155 s
+    ]
+
+
+def test_stats_empty_and_agents_without_calls(api, admin, new_agent):
+    new_agent()
+    assert get(api, admin, "/admin/stats") == []
+
+
+# ---------- /admin/stats/summary ----------
+
+def ist_day(days_ago, hour=10, minute=0):
+    d = datetime.now(IST).date() - timedelta(days=days_ago)
+    return datetime(d.year, d.month, d.day, hour, minute, tzinfo=IST)
+
+
+def test_summary_known_dataset(api, admin, new_agent):
+    asha, binu = new_agent(name="Asha"), new_agent(name="Binu")
+    add_call(asha, "outgoing", ist_day(0, 10), 100)
+    add_call(asha, "missed", ist_day(0, 11), 0)
+    add_call(asha, "incoming", ist_day(2, 10), 50)
+    add_call(asha, "outgoing", ist_day(20, 10), 30)    # counted in totals, outside the trend
+    add_call(binu, "Missed", ist_day(0, 9), 0)          # not "missed": case-sensitive
+    add_call(binu, "rejected", ist_day(1, 10), 0)       # not counted as missed either
+    add_call(binu, "outgoing", ist_day(13, 0, 0), 0)    # first trend day, at midnight IST
+    add_call(binu, "outgoing", ist_day(14, 23, 59), 0)  # the day before the trend
+
+    body = get(api, admin, "/admin/stats/summary")
+    assert set(body) == {"total_calls", "top_caller", "avg_duration_seconds", "missed_calls",
+                         "missed_call_rate", "daily_counts"}
+    assert body["total_calls"] == 8
+    # 4 calls each: tie broken by name.
+    assert body["top_caller"] == {"user_id": asha.id, "name": "Asha", "call_count": 4}
+    assert body["avg_duration_seconds"] == 60.0  # (100 + 50 + 30) / 3, zero-length calls skipped
+    assert body["missed_calls"] == 1
+    assert body["missed_call_rate"] == 0.125
+
+    daily = body["daily_counts"]
+    assert len(daily) == 14
+    assert [d["date"] for d in daily] == [ist_day(13 - i).date().isoformat() for i in range(14)]
+    expected = [0] * 14
+    expected[13], expected[12], expected[11], expected[0] = 3, 1, 1, 1
+    assert [d["count"] for d in daily] == expected
+
+
+def test_summary_top_caller_by_count(api, admin, new_agent):
+    asha, binu = new_agent(name="Asha"), new_agent(name="Binu")
+    add_call(asha)
+    add_call(binu)
+    add_call(binu)
+    assert get(api, admin, "/admin/stats/summary")["top_caller"] == {
+        "user_id": binu.id, "name": "Binu", "call_count": 2}
+
+
+def test_summary_rate_rounding(api, admin, agent):
+    add_call(agent, "missed", duration=0)
+    add_call(agent, "outgoing", duration=10)
+    add_call(agent, "outgoing", duration=11)
+    body = get(api, admin, "/admin/stats/summary")
+    assert body["missed_call_rate"] == 0.3333
+    assert body["avg_duration_seconds"] == 10.5
+
+
+def test_summary_empty(api, admin):
+    body = get(api, admin, "/admin/stats/summary")
+    assert {k: v for k, v in body.items() if k != "daily_counts"} == {
+        "total_calls": 0, "top_caller": None, "avg_duration_seconds": 0.0,
+        "missed_calls": 0, "missed_call_rate": 0.0,
+    }
+    assert [d["count"] for d in body["daily_counts"]] == [0] * 14
+
+
+# ---------- /admin/stats/missed-callbacks ----------
+
+def at(days, hour, minute=0):
+    d = datetime.now(IST) - timedelta(days=days)
+    return d.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def test_missed_callbacks_known_dataset(api, admin, new_agent):
+    asha, binu = new_agent(name="Asha"), new_agent(name="Binu")
+    # Asha: called back fast + connected; called back after 1h, not connected;
+    # customer rang again; never called back.
+    add_call(asha, "missed", at(3, 10), 0, "9000000001")
+    add_call(asha, "outgoing", at(3, 10, 3), 30, "9000000001")
+    add_call(asha, "missed", at(3, 11), 0, "9000000002")
+    add_call(asha, "outgoing", at(3, 12), 0, "9000000002")
+    add_call(asha, "missed", at(4, 9), 0, "9000000003")
+    add_call(asha, "incoming", at(4, 9, 30), 20, "9000000003")
+    add_call(asha, "missed", at(5, 9), 0, "9000000004")
+    # Binu: rejected then called back in 20 min; one still waiting.
+    add_call(binu, "rejected", at(3, 10), 0, "9000000005")
+    add_call(binu, "outgoing", at(3, 10, 20), 50, "9000000005")
+    waiting_id = add_call(binu, "missed", datetime.now(timezone.utc) - timedelta(hours=2), 0,
+                          "9000000006", contact_name="Meena")
+
+    r = get(api, admin, "/admin/stats/missed-callbacks")
+    assert set(r) == {"summary", "buckets", "per_agent", "waiting", "cases_total", "cases"}
+    assert r["summary"] == {
+        "missed_cases": 6, "called_back": 3, "called_back_pct": 50.0,
+        "connected_callbacks": 2, "customer_called_again": 1, "not_called_back": 1,
+        "waiting": 1, "median_callback_seconds": 1200.0,
+    }
+    assert r["buckets"] == {"under_5m": 1, "5_30m": 1, "30m_2h": 1, "2h_24h": 0}
+    assert r["per_agent"] == [
+        {"agent_id": asha.id, "agent_name": "Asha", "missed_cases": 4, "called_back": 2,
+         "called_back_pct": 50.0, "connected_callbacks": 1, "customer_called_again": 1,
+         "median_callback_seconds": 1890.0, "waiting": 0},
+        {"agent_id": binu.id, "agent_name": "Binu", "missed_cases": 2, "called_back": 1,
+         "called_back_pct": 50.0, "connected_callbacks": 1, "customer_called_again": 0,
+         "median_callback_seconds": 1200.0, "waiting": 1},
+    ]
+    [w] = r["waiting"]
+    assert set(w) == {"id", "agent_id", "agent_name", "customer_number", "contact_name",
+                      "first_missed_at", "attempts", "waiting_seconds", "events"}
+    assert (w["id"], w["agent_name"], w["customer_number"], w["contact_name"], w["attempts"]) == (
+        waiting_id, "Binu", "9000000006", "Meena", 1)
+    assert r["cases_total"] == 6
+    assert {c["status"] for c in r["cases"]} == {
+        "called_back", "customer_called_again", "not_called_back", "waiting"}
+    assert set(r["cases"][0]) == {"id", "agent_id", "agent_name", "customer_number", "contact_name",
+                                  "status", "first_missed_at", "attempts", "callback_seconds",
+                                  "connected", "resolved_seconds", "events"}
+
+    # agent_id narrows everything to one agent.
+    r = get(api, admin, "/admin/stats/missed-callbacks", agent_id=binu.id)
+    assert r["summary"]["missed_cases"] == 2
+    assert [p["agent_name"] for p in r["per_agent"]] == ["Binu"]
+
+
+def test_missed_callbacks_empty(api, admin):
+    assert get(api, admin, "/admin/stats/missed-callbacks") == {
+        "summary": {"missed_cases": 0, "called_back": 0, "called_back_pct": 0.0,
+                    "connected_callbacks": 0, "customer_called_again": 0, "not_called_back": 0,
+                    "waiting": 0, "median_callback_seconds": None},
+        "buckets": {"under_5m": 0, "5_30m": 0, "30m_2h": 0, "2h_24h": 0},
+        "per_agent": [], "waiting": [], "cases_total": 0, "cases": [],
+    }
+
+
+def test_missed_callbacks_from_after_to_is_400(api, admin):
+    res = api.get("/admin/stats/missed-callbacks", headers=admin.headers,
+                  params={"from": "2026-02-02T00:00:00", "to": "2026-02-01T00:00:00"})
+    assert res.status_code == 400
+    assert res.json() == {"detail": "'from' must be before 'to'"}
+
+
+def test_missed_callbacks_naive_dates_are_ist(api, admin, agent):
+    miss = at(3, 10)
+    add_call(agent, "missed", miss, 0, "9000000001")
+    naive = miss.replace(tzinfo=None)
+    fmt = "%Y-%m-%dT%H:%M:%S"
+    r = get(api, admin, "/admin/stats/missed-callbacks",
+            **{"from": naive.strftime(fmt), "to": naive.strftime(fmt)})
+    assert r["summary"]["missed_cases"] == 1  # from/to inclusive, read as IST
+    r = get(api, admin, "/admin/stats/missed-callbacks",
+            **{"from": (naive + timedelta(minutes=1)).strftime(fmt)})
+    assert r["summary"]["missed_cases"] == 0
+
+
+def test_missed_callbacks_malformed_agent_id_is_500(api_no_raise, admin):
+    # SUSPECTED BUG (pinned): agent_id is a plain str compared to a UUID column.
+    res = api_no_raise.get("/admin/stats/missed-callbacks", headers=admin.headers,
+                           params={"agent_id": "nope"})
+    assert res.status_code == 500
+
+
+# ---------- /admin/health ----------
+
+def set_heartbeat(device_id, when):
+    db = SessionLocal()
+    db.query(models.Device).filter(models.Device.id == device_id).update(
+        {models.Device.last_synced_at: when})
+    db.commit()
+    db.close()
+
+
+def test_health_known_dataset(api, admin, new_agent, make_user):
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(hours=2)  # received long enough ago to count as missing
+
+    # Asha: 4 answered (3 uploaded), 1 still uploading, plus calls that never count.
+    asha = new_agent(name="Asha")
+    add_call(asha, "outgoing", now - timedelta(hours=20), 60, status="uploaded", created_at=old)
+    add_call(asha, "incoming", now - timedelta(days=2), 60, status="uploaded", created_at=old)
+    add_call(asha, "Outgoing", now - timedelta(days=3), 60, status="uploaded", created_at=old)
+    add_call(asha, "incoming", now - timedelta(days=4), 45, status="pending", created_at=old)
+    asha_last_call = now - timedelta(minutes=15)
+    add_call(asha, "incoming", asha_last_call, 30, status="pending", created_at=now - timedelta(minutes=10))
+    add_call(asha, "missed", now - timedelta(days=1), 0, created_at=old)
+    add_call(asha, "outgoing", now - timedelta(days=1), 0, created_at=old)  # unanswered outgoing
+    add_call(asha, "incoming", now - timedelta(days=10), 100, created_at=old)  # outside 7 days
+    set_heartbeat(asha.device_id, now - timedelta(hours=30))
+
+    # Binu: all 5 recorded, but nothing heard from the phone for 80h (no heartbeat).
+    binu = new_agent(name="Binu")
+    binu_seen = now - timedelta(hours=80)
+    binu_last_call = now - timedelta(days=4)
+    for i in range(5):
+        add_call(binu, "outgoing", binu_last_call - timedelta(minutes=i), 60,
+                 status="uploaded", created_at=binu_seen)
+
+    # Chitra: never set up a phone.
+    make_user(role="agent", name="Chitra")
+
+    # Dev: disabled, so not listed at all.
+    dev = make_user(role="agent", name="Dev", is_active=False)
+    dev.device_id = add_device(dev.id)
+    add_call(dev, created_at=old)
+
+    # Esha: exactly 80% coverage, recent heartbeat.
+    esha = new_agent(name="Esha")
+    for status in ("uploaded",) * 4 + ("not_found",):
+        add_call(esha, "incoming", now - timedelta(days=1), 10, status=status, created_at=old)
+    set_heartbeat(esha.device_id, now - timedelta(hours=1))
+
+    # Farid: answered calls, no recordings at all.
+    farid = new_agent(name="Farid")
+    for _ in range(2):
+        add_call(farid, "outgoing", now - timedelta(days=1), 10, status="pending", created_at=old)
+    set_heartbeat(farid.device_id, now - timedelta(hours=24))  # exactly 24h: stale
+
+    body = get(api, admin, "/admin/health")
+    assert set(body) == {"days", "generated_at", "agents"}
+    assert body["days"] == 7
+    gen = datetime.fromisoformat(body["generated_at"])
+    assert gen.utcoffset() == timedelta(hours=5, minutes=30)
+    assert now <= gen <= datetime.now(timezone.utc)
+
+    agents = {a["name"]: a for a in body["agents"]}
+    assert [a["name"] for a in body["agents"]] == ["Asha", "Binu", "Chitra", "Esha", "Farid"]
+
+    def times(a):
+        return {k: datetime.fromisoformat(a.pop(k)) if a[k] else a.pop(k)
+                for k in ("last_synced_at", "last_call_at")}
+
+    a = agents["Asha"]
+    assert times(a) == {"last_synced_at": now - timedelta(hours=30), "last_call_at": asha_last_call}
+    assert a == {"user_id": asha.id, "name": "Asha", "answered_calls": 4, "recordings": 3,
+                 "missing": 1, "uploading": 1, "coverage": 0.75, "recording_badge": "low",
+                 "sync_badge": "stale"}
+
+    b = agents["Binu"]
+    assert times(b) == {"last_synced_at": binu_seen, "last_call_at": binu_last_call}
+    assert b == {"user_id": binu.id, "name": "Binu", "answered_calls": 5, "recordings": 5,
+                 "missing": 0, "uploading": 0, "coverage": 1.0, "recording_badge": "good",
+                 "sync_badge": "critical"}
+
+    assert agents["Chitra"] == {
+        "user_id": agents["Chitra"]["user_id"], "name": "Chitra", "answered_calls": 0,
+        "recordings": 0, "missing": 0, "uploading": 0, "coverage": None,
+        "recording_badge": "no_calls", "last_synced_at": None, "last_call_at": None,
+        "sync_badge": "no_data",
+    }
+
+    e = agents["Esha"]
+    assert (e["answered_calls"], e["recordings"], e["missing"], e["coverage"],
+            e["recording_badge"], e["sync_badge"]) == (5, 4, 1, 0.8, "good", "active")
+
+    f = agents["Farid"]
+    assert (f["answered_calls"], f["recordings"], f["missing"], f["coverage"],
+            f["recording_badge"], f["sync_badge"]) == (2, 0, 2, 0.0, "none", "stale")
+
+    # A narrower window drops Binu's calls (4 days old) but keeps his sync state.
+    body = get(api, admin, "/admin/health", days=3)
+    b = {x["name"]: x for x in body["agents"]}["Binu"]
+    assert body["days"] == 3
+    assert (b["answered_calls"], b["coverage"], b["recording_badge"], b["sync_badge"]) == (
+        0, None, "no_calls", "critical")
+
+
+def test_health_heartbeat_beats_call_time(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    now = datetime.now(timezone.utc)
+    add_call(a, created_at=now - timedelta(minutes=5))
+    set_heartbeat(a.device_id, now - timedelta(hours=100))
+    [row] = get(api, admin, "/admin/health")["agents"]
+    # A heartbeat, even an old one, is preferred over a newer call.
+    assert row["sync_badge"] == "critical"
+
+
+def test_health_empty(api, admin):
+    body = get(api, admin, "/admin/health")
+    assert (body["days"], body["agents"]) == (7, [])
+
+
+@pytest.mark.parametrize("days", [0, 91, "x"])
+def test_health_days_bounds_are_422(api, admin, days):
+    assert api.get("/admin/health", headers=admin.headers, params={"days": days}).status_code == 422
+
+
+@pytest.mark.parametrize("answered,recordings,badge", [
+    (0, 0, "no_calls"), (5, 0, "none"), (5, 3, "low"), (5, 4, "good"), (10, 10, "good"),
+])
+def test_recording_badge(answered, recordings, badge):
+    assert recording_badge(answered, recordings) == badge
+
+
+@pytest.mark.parametrize("age,badge", [
+    (None, "no_data"),
+    (timedelta(hours=23, minutes=59), "active"),
+    (timedelta(hours=24), "stale"),
+    (timedelta(hours=72), "stale"),
+    (timedelta(hours=72, seconds=1), "critical"),
+])
+def test_sync_badge(age, badge):
+    now = datetime.now(timezone.utc)
+    assert sync_badge(None if age is None else now - age, now) == badge

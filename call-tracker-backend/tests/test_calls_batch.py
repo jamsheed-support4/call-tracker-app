@@ -1,0 +1,160 @@
+"""POST /calls/batch: storage, attribution, idempotency, need_recording."""
+from datetime import datetime, timedelta, timezone
+
+from app import models
+from app.db.session import SessionLocal
+from conftest import add_device
+
+STARTED = datetime(2026, 2, 1, 10, 0, tzinfo=timezone.utc)
+
+
+def call(cid, direction="outgoing", duration=60, **kw):
+    return {
+        "client_call_id": cid,
+        "phone_number": kw.get("phone_number", "+919800000001"),
+        "contact_name": kw.get("contact_name"),
+        "direction": direction,
+        "started_at": kw.get("started_at", STARTED.isoformat()),
+        "duration_sec": duration,
+    }
+
+
+def batch(api, agent, calls, device_id=None, user_id=None):
+    return api.post("/calls/batch", headers=agent.headers, json={
+        "device_id": device_id or agent.device_id,
+        "user_id": user_id or agent.id,
+        "calls": calls,
+    })
+
+
+def stored(**filters):
+    db = SessionLocal()
+    try:
+        q = db.query(models.Call)
+        for k, v in filters.items():
+            q = q.filter(getattr(models.Call, k) == v)
+        return q.order_by(models.Call.client_call_id).all()
+    finally:
+        db.close()
+
+
+def test_batch_stores_calls(api, agent):
+    res = batch(api, agent, [
+        call("1", "outgoing", 90, contact_name="Ravi"),
+        call("2", "incoming", 0),
+        call("3", "missed", 12),
+    ])
+    assert res.status_code == 200
+    assert res.json() == {"received": 3, "need_recording": ["1"]}
+
+    rows = stored(user_id=agent.id)
+    assert [(r.client_call_id, r.direction, r.duration_sec, r.recording_status) for r in rows] == [
+        ("1", "outgoing", 90, "pending"),
+        ("2", "incoming", 0, "not_needed"),
+        ("3", "missed", 0, "not_needed"),  # ring time dropped
+    ]
+    r1 = rows[0]
+    assert (r1.device_id, r1.phone_number, r1.contact_name, r1.started_at) == (
+        agent.device_id, "+919800000001", "Ravi", STARTED)
+
+
+def test_batch_empty(api, agent):
+    res = batch(api, agent, [])
+    assert res.status_code == 200
+    assert res.json() == {"received": 0, "need_recording": []}
+
+
+def test_batch_same_call_twice_is_stored_once(api, agent):
+    first = batch(api, agent, [call("dup", "outgoing", 30)])
+    second = batch(api, agent, [call("dup", "outgoing", 30)])
+    assert first.json() == {"received": 1, "need_recording": ["dup"]}
+    # "received" counts what was sent, not what was new.
+    assert second.json() == {"received": 1, "need_recording": ["dup"]}
+    assert len(stored(client_call_id="dup")) == 1
+
+
+def test_resend_with_changed_fields_keeps_first_version(api, agent):
+    batch(api, agent, [call("x", "outgoing", 30, contact_name="First")])
+    batch(api, agent, [call("x", "incoming", 99, contact_name="Second")])
+    [row] = stored(client_call_id="x")
+    assert (row.direction, row.duration_sec, row.contact_name) == ("outgoing", 30, "First")
+
+
+def test_same_call_twice_in_one_batch_is_stored_once(api, agent):
+    res = batch(api, agent, [call("d", "outgoing", 30), call("d", "outgoing", 30)])
+    assert res.json() == {"received": 2, "need_recording": ["d", "d"]}
+    assert len(stored(client_call_id="d")) == 1
+
+
+def test_same_client_id_on_different_devices_are_different_calls(api, new_agent):
+    a, b = new_agent(), new_agent()
+    batch(api, a, [call("7")])
+    batch(api, b, [call("7")])
+    assert len(stored(client_call_id="7")) == 2
+
+
+def test_need_recording_skips_uploaded(api, agent, fake_storage):
+    batch(api, agent, [call("r1", "outgoing", 30), call("r2", "incoming", 40)])
+    up = api.post("/recordings/upload", headers=agent.headers,
+                  data={"device_id": agent.device_id, "client_call_id": "r1"},
+                  files={"file": ("r1.m4a", b"abc", "audio/mp4")})
+    assert up.status_code == 200
+    res = batch(api, agent, [call("r1", "outgoing", 30), call("r2", "incoming", 40)])
+    assert res.json() == {"received": 2, "need_recording": ["r2"]}
+
+
+def test_user_id_in_body_is_ignored(api, new_agent):
+    a, b = new_agent(), new_agent()
+    res = batch(api, a, [call("t1")], user_id=b.id)
+    assert res.status_code == 200
+    [row] = stored(client_call_id="t1")
+    assert row.user_id == a.id
+
+
+def test_case_and_padding_of_no_recording_directions(api, agent):
+    res = batch(api, agent, [call("m1", "Missed", 9), call("m2", " rejected ", 9), call("m3", "BLOCKED", 9)])
+    assert res.json()["need_recording"] == []
+    assert {(r.direction, r.duration_sec, r.recording_status) for r in stored(user_id=agent.id)} == {
+        ("Missed", 0, "not_needed"), (" rejected ", 0, "not_needed"), ("BLOCKED", 0, "not_needed"),
+    }
+
+
+def test_missing_fields_is_422(api, agent):
+    assert api.post("/calls/batch", headers=agent.headers,
+                    json={"device_id": agent.device_id, "calls": []}).status_code == 422  # user_id required
+    bad = {"client_call_id": "1", "started_at": STARTED.isoformat()}  # no direction
+    assert api.post("/calls/batch", headers=agent.headers,
+                    json={"device_id": agent.device_id, "user_id": agent.id, "calls": [bad]}).status_code == 422
+
+
+def test_device_id_of_another_agent_is_accepted(api, new_agent):
+    # SUSPECTED BUG (pinned): device_id is taken from the body and not checked
+    # against the caller, so calls can be filed under someone else's phone.
+    a, b = new_agent(), new_agent()
+    res = batch(api, a, [call("cross")], device_id=b.device_id)
+    assert res.status_code == 200
+    [row] = stored(client_call_id="cross")
+    assert (row.user_id, row.device_id) == (a.id, b.device_id)
+
+
+def test_unknown_device_id_is_500(api_no_raise, new_agent, make_user):
+    # SUSPECTED BUG (pinned): an unknown or malformed device_id is an unhandled
+    # DB error (500), not a 4xx.
+    a = new_agent()
+    for device_id in ("00000000-0000-0000-0000-000000000000", "not-a-uuid"):
+        res = api_no_raise.post("/calls/batch", headers=a.headers, json={
+            "device_id": device_id, "user_id": a.id, "calls": [call("u1")]})
+        assert res.status_code == 500
+
+
+def test_extra_device_rows_still_work(api, agent):
+    other_device = add_device(agent.id)
+    res = batch(api, agent, [call("e1")], device_id=other_device)
+    assert res.status_code == 200
+
+
+def test_batch_with_future_and_old_dates(api, agent):
+    future = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    res = batch(api, agent, [call("f1", started_at=future), call("o1", started_at="2020-01-01T00:00:00+05:30")])
+    assert res.status_code == 200
+    assert len(stored(user_id=agent.id)) == 2

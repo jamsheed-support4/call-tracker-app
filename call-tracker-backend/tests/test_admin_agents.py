@@ -1,0 +1,331 @@
+"""Agent management (/admin/agents...) and POST /admin/change-password."""
+import re
+import uuid
+
+import pytest
+
+from app import models
+from app.db.session import SessionLocal
+from conftest import PASSWORD, add_call, add_device, bearer
+
+AGENT_KEYS = {"id", "name", "email", "role", "is_active", "call_count", "connect_code"}
+CODE_RE = re.compile(r"^DIAL-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}$")
+SHORT_PW = {"detail": "Password must be at least 8 characters"}
+EMAIL_TAKEN = {"detail": "A user with this email already exists"}
+NOT_FOUND = {"detail": "Agent not found"}
+
+
+def login(api, email, password):
+    return api.post("/auth/login", data={"username": email, "password": password})
+
+
+def user_row(user_id):
+    db = SessionLocal()
+    try:
+        return db.get(models.User, user_id)
+    finally:
+        db.close()
+
+
+# ---------- POST /admin/agents ----------
+
+def test_create_agent_without_password(api, admin):
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "Asha", "email": "Asha@Example.COM"})
+    assert res.status_code == 200
+    body = res.json()
+    assert set(body) == AGENT_KEYS
+    uuid.UUID(body["id"])
+    assert body["name"] == "Asha"
+    assert body["email"] == "asha@example.com"  # lower-cased
+    assert body["role"] == "agent"
+    assert body["is_active"] is True
+    assert body["call_count"] == 0
+    assert CODE_RE.match(body["connect_code"])
+    assert user_row(body["id"]).password_hash is None
+    # The new code pairs a phone straight away.
+    assert api.post("/devices/connect", json={"connect_code": body["connect_code"]}).status_code == 200
+
+
+def test_create_agent_with_password_can_log_in(api, admin):
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "Binu", "email": "binu@example.com", "password": "12345678"})
+    assert res.status_code == 200
+    assert login(api, "binu@example.com", "12345678").status_code == 200
+
+
+def test_create_agent_empty_password_means_none(api, admin):
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "C", "email": "c@example.com", "password": ""})
+    assert res.status_code == 200
+    assert user_row(res.json()["id"]).password_hash is None
+
+
+def test_create_agent_short_password(api, admin):
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "D", "email": "d@example.com", "password": "1234567"})
+    assert res.status_code == 400
+    assert res.json() == SHORT_PW
+    assert api.get("/admin/agents", headers=admin.headers).json() == []
+
+
+def test_create_agent_duplicate_email(api, admin, make_user):
+    make_user(role="agent", email="taken@example.com")
+    for email in ("taken@example.com", "TAKEN@example.com", "admin@test.local"):
+        res = api.post("/admin/agents", headers=admin.headers, json={"name": "X", "email": email})
+        assert res.status_code == 400, email
+        assert res.json() == EMAIL_TAKEN
+
+
+def test_create_agent_missing_fields_is_422(api, admin):
+    assert api.post("/admin/agents", headers=admin.headers, json={"name": "X"}).status_code == 422
+    assert api.post("/admin/agents", headers=admin.headers, json={"email": "x@y"}).status_code == 422
+
+
+def test_create_agent_accepts_any_email_string(api, admin):
+    # Current behaviour: email is not validated as an address.
+    res = api.post("/admin/agents", headers=admin.headers, json={"name": "", "email": "not-an-email"})
+    assert res.status_code == 200
+    assert res.json()["email"] == "not-an-email"
+    assert res.json()["name"] == ""
+
+
+# ---------- GET /admin/agents ----------
+
+def test_list_agents(api, admin, new_agent):
+    binu = new_agent(name="Binu")
+    asha = new_agent(name="Asha")
+    for _ in range(3):
+        add_call(binu)
+    add_call(asha)
+
+    res = api.get("/admin/agents", headers=admin.headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert [a["name"] for a in body] == ["Asha", "Binu"]  # by name; admin not listed
+    assert body[0] == {
+        "id": asha.id, "name": "Asha", "email": asha.email, "role": "agent",
+        "is_active": True, "call_count": 1, "connect_code": asha.connect_code,
+    }
+    assert body[1]["call_count"] == 3
+
+
+def test_list_agents_includes_disabled_and_zero_calls(api, admin, make_user):
+    make_user(role="agent", name="Off", is_active=False)
+    [a] = api.get("/admin/agents", headers=admin.headers).json()
+    assert (a["name"], a["is_active"], a["call_count"]) == ("Off", False, 0)
+
+
+def test_list_agents_empty(api, admin):
+    assert api.get("/admin/agents", headers=admin.headers).json() == []
+
+
+# ---------- PUT /admin/agents/{id} ----------
+
+def test_update_agent(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    add_call(a)
+    add_call(a)
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers, json={
+        "name": "Asha K", "email": "ASHA.K@Example.com", "password": "new-pass-1", "is_active": True,
+    })
+    assert res.status_code == 200
+    assert res.json() == {
+        "id": a.id, "name": "Asha K", "email": "asha.k@example.com", "role": "agent",
+        "is_active": True, "call_count": 2, "connect_code": a.connect_code,
+    }
+    assert login(api, "asha.k@example.com", "new-pass-1").status_code == 200
+    assert login(api, "asha.k@example.com", PASSWORD).status_code == 401
+
+
+def test_update_blank_or_missing_password_keeps_it(api, admin, make_user):
+    a = make_user(role="agent")
+    for extra in ({}, {"password": ""}, {"password": None}):
+        res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                      json={"name": "N", "email": a.email, **extra})
+        assert res.status_code == 200
+        assert login(api, a.email, PASSWORD).status_code == 200
+
+
+def test_update_missing_is_active_keeps_status(api, admin, make_user):
+    a = make_user(role="agent", is_active=False)
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers, json={"name": "N", "email": a.email})
+    assert res.json()["is_active"] is False
+
+
+def test_update_disable_revokes_and_enable_restores(api, admin, new_agent):
+    a = new_agent()
+    pw_token = login(api, a.email, PASSWORD).json()["access_token"]
+
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                  json={"name": a.name, "email": a.email, "is_active": False})
+    assert res.json()["is_active"] is False
+    for h in (a.headers, bearer(pw_token)):
+        r = api.get("/recordings/pending", headers=h)
+        assert r.status_code == 401
+        assert r.json() == {"detail": "Invalid or expired token"}
+    assert login(api, a.email, PASSWORD).json() == {"detail": "Account disabled"}
+    assert api.post("/devices/connect", json={"connect_code": a.connect_code}).status_code == 401
+
+    api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+            json={"name": a.name, "email": a.email, "is_active": True})
+    assert api.get("/recordings/pending", headers=a.headers).status_code == 200
+
+
+def test_update_short_password(api, admin, make_user):
+    a = make_user(role="agent")
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                  json={"name": "N", "email": a.email, "password": "short"})
+    assert res.status_code == 400
+    assert res.json() == SHORT_PW
+    assert user_row(a.id).name == a.name  # nothing saved
+
+
+def test_update_password_exactly_min_length(api, admin, make_user):
+    a = make_user(role="agent")
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                  json={"name": "N", "email": a.email, "password": "8chars!!"})
+    assert res.status_code == 200
+
+
+def test_update_email_clash(api, admin, make_user):
+    a = make_user(role="agent")
+    b = make_user(role="agent")
+    for email in (b.email, b.email.upper(), "admin@test.local"):
+        res = api.put(f"/admin/agents/{a.id}", headers=admin.headers, json={"name": "N", "email": email})
+        assert res.status_code == 400
+        assert res.json() == EMAIL_TAKEN
+    # Keeping your own email is fine.
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers, json={"name": "N", "email": a.email})
+    assert res.status_code == 200
+
+
+def test_update_not_found(api, admin):
+    for target in (str(uuid.uuid4()), admin.id):  # admins can't be edited here
+        res = api.put(f"/admin/agents/{target}", headers=admin.headers, json={"name": "N", "email": "n@x"})
+        assert res.status_code == 404
+        assert res.json() == NOT_FOUND
+
+
+def test_update_bad_uuid_is_422(api, admin):
+    res = api.put("/admin/agents/not-a-uuid", headers=admin.headers, json={"name": "N", "email": "n@x"})
+    assert res.status_code == 422
+
+
+def test_update_requires_name_and_email(api, admin, make_user):
+    a = make_user(role="agent")
+    assert api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                   json={"is_active": False}).status_code == 422
+
+
+# ---------- POST /admin/agents/{id}/regenerate-code ----------
+
+def test_regenerate_code(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    add_call(a)
+    res = api.post(f"/admin/agents/{a.id}/regenerate-code", headers=admin.headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert set(body) == AGENT_KEYS
+    assert body["connect_code"] != a.connect_code and CODE_RE.match(body["connect_code"])
+    assert {k: body[k] for k in ("id", "name", "email", "role", "is_active", "call_count")} == {
+        "id": a.id, "name": "Asha", "email": a.email, "role": "agent", "is_active": True, "call_count": 1,
+    }
+    assert user_row(a.id).connect_code == body["connect_code"]
+
+
+def test_regenerate_code_not_found(api, admin):
+    for target in (str(uuid.uuid4()), admin.id):
+        res = api.post(f"/admin/agents/{target}/regenerate-code", headers=admin.headers)
+        assert res.status_code == 404
+        assert res.json() == NOT_FOUND
+    assert api.post("/admin/agents/nope/regenerate-code", headers=admin.headers).status_code == 422
+
+
+# ---------- DELETE /admin/agents/{id} ----------
+
+def test_delete_agent_without_calls(api, admin, new_agent):
+    a = new_agent()
+    res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+    assert res.status_code == 200
+    assert res.json() == {"deleted": a.id}
+    assert user_row(a.id) is None
+    db = SessionLocal()
+    assert db.query(models.Device).filter(models.Device.user_id == a.id).count() == 0
+    db.close()
+    # Gone: a second delete is 404, and the token no longer works.
+    assert api.delete(f"/admin/agents/{a.id}", headers=admin.headers).json() == NOT_FOUND
+    assert api.get("/recordings/pending", headers=a.headers).status_code == 401
+
+
+def test_delete_blocked_when_agent_has_calls(api, admin, new_agent):
+    a = new_agent()
+    add_call(a)
+    add_call(a)
+    res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+    assert res.status_code == 400
+    assert res.json() == {"detail": "Cannot delete: this agent has 2 calls. Disable them instead."}
+    assert user_row(a.id) is not None
+
+
+def test_delete_blocked_by_call_on_agents_device_from_other_user(api, admin, new_agent, make_user):
+    a = new_agent()
+    other = make_user(role="agent")
+    add_call(a, user_id=other.id)  # on a's device, attributed to someone else
+    res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+    assert res.status_code == 400
+    assert res.json() == {"detail": "Cannot delete: this agent has 1 calls. Disable them instead."}
+
+
+def test_delete_not_found(api, admin):
+    for target in (str(uuid.uuid4()), admin.id):
+        res = api.delete(f"/admin/agents/{target}", headers=admin.headers)
+        assert res.status_code == 404
+        assert res.json() == NOT_FOUND
+    assert api.delete("/admin/agents/nope", headers=admin.headers).status_code == 422
+
+
+def test_delete_agent_with_extra_device_rows(api, admin, make_user):
+    a = make_user(role="agent")
+    add_device(a.id)
+    add_device(a.id)
+    assert api.delete(f"/admin/agents/{a.id}", headers=admin.headers).status_code == 200
+
+
+# ---------- POST /admin/change-password ----------
+
+def change(api, admin, current, new):
+    return api.post("/admin/change-password", headers=admin.headers,
+                    json={"current_password": current, "new_password": new})
+
+
+def test_change_password_success(api, admin):
+    res = change(api, admin, PASSWORD, "brand-new-pass")
+    assert res.status_code == 200
+    assert res.json() == {"ok": True}
+    assert login(api, "admin@test.local", "brand-new-pass").status_code == 200
+    assert login(api, "admin@test.local", PASSWORD).status_code == 401
+    # The token in use stays valid.
+    assert api.get("/admin/stats", headers=admin.headers).status_code == 200
+
+
+def test_change_password_exactly_min_length(api, admin):
+    assert change(api, admin, PASSWORD, "12345678").json() == {"ok": True}
+
+
+@pytest.mark.parametrize("current,new,detail", [
+    ("wrong-current", "brand-new-pass", "Current password is incorrect"),
+    ("wrong-current", "short", "Current password is incorrect"),  # checked first
+    (PASSWORD, "1234567", "New password must be at least 8 characters"),
+    (PASSWORD, PASSWORD, "New password must be different from the current password"),
+])
+def test_change_password_errors(api, admin, current, new, detail):
+    res = change(api, admin, current, new)
+    assert res.status_code == 400
+    assert res.json() == {"detail": detail}
+    assert login(api, "admin@test.local", PASSWORD).status_code == 200  # unchanged
+
+
+def test_change_password_missing_fields_is_422(api, admin):
+    res = api.post("/admin/change-password", headers=admin.headers, json={"current_password": PASSWORD})
+    assert res.status_code == 422
