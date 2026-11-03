@@ -1,0 +1,32 @@
+from sqlalchemy import Column, String, Boolean, DateTime
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
+
+from app.db.session import Base
+from app.models.utils import new_uuid, utcnow
+
+
+# Employees and admins who use the system.
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    name = Column(String, nullable=False)
+    email = Column(String, unique=True, nullable=False)
+    # Nullable: agents created for connect-code onboarding have no password.
+    # Admins always have one.
+    password_hash = Column(String)
+    role = Column(String, nullable=False, default="agent")  # 'admin' or 'agent'
+    # Short pairing code an agent types on their phone (see connect_code.py).
+    # Admins leave it NULL; every agent has one.
+    connect_code = Column(String, unique=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    # The phone this agent is currently paired to. Agent tokens are bound to it,
+    # so pairing a new phone cuts off the old one ("newest device wins").
+    # Deliberately no ForeignKey: users and devices would reference each other,
+    # and deleting an agent's device rows must not trip a constraint here.
+    current_device_id = Column(UUID(as_uuid=False))
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+    devices = relationship("Device", back_populates="user")
+    calls = relationship("Call", back_populates="user")

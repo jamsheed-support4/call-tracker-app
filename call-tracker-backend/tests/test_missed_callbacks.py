@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-import main
-import models
-from auth import require_admin
-from database import SessionLocal
-from missed_callbacks import phone_key
+from app import main
+from app import models
+from app.api.deps import require_admin
+from app.db.session import SessionLocal
+from app.services.missed_callbacks import phone_key
 
 IST = timezone(timedelta(hours=5, minutes=30))
 NUMBER = "+919645361976"

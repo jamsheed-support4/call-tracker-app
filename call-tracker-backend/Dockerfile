@@ -26,6 +26,5 @@ USER appuser
 EXPOSE 8000
 
 # Render injects $PORT; locally defaults to 8000.
-# Keep 1 worker while login_throttle is in-memory (each worker would have its own counter).
-# After the restructure, change main:app -> app.main:app
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*' --workers 1"]
+# Keep 1 worker while app/core/rate_limit.py is in-memory (each worker would have its own counter).
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*' --workers 1"]

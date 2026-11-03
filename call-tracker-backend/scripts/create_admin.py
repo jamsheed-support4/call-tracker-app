@@ -1,7 +1,7 @@
 import sys
-from database import SessionLocal
-import models
-from auth import hash_password
+from app.db.session import SessionLocal
+from app import models
+from app.core.security import hash_password
 
 def main():
     print("=== Create Admin User ===")

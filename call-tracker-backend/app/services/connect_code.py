@@ -59,7 +59,7 @@ def canonical(code: Optional[str]) -> str:
 
 def unique_code(db: Session) -> str:
     """A code that no user row holds yet. Uniqueness is also enforced by the DB."""
-    import models  # local import: models imports database, which must settle first
+    from app import models  # local import: models imports the db session, which must settle first
 
     for _ in range(MAX_ATTEMPTS):
         code = generate()
