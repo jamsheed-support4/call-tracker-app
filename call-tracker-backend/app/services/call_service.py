@@ -15,12 +15,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
-from sqlalchemy import func, or_
+from sqlalchemy import Integer, String, column, func, or_, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
-from app.core.constants import IST, is_no_recording_direction
+from app.core.constants import IST, is_no_recording_direction, is_no_recording_direction_sql
 from app.services.errors import Forbidden, NotFound, ValidationFailed
 
 DEVICE_NOT_FOUND = "Device not found"
@@ -50,6 +50,10 @@ def _uuid(value: Union[str, uuid.UUID], name: str) -> str:
 
 
 # ---------- sync from the phone ----------
+
+# Stored statuses that mean "we still want this call's recording".
+NO_RECORDING_WANTED = ("uploaded", "not_needed")
+
 
 @dataclass
 class BatchResult:
@@ -88,7 +92,13 @@ def receive_batch(
     user_id (the authenticated user), never under anything the phone claims.
 
     Safe to resend: a call this device already sent (same client_call_id) is
-    skipped, not updated (uq_device_call + ON CONFLICT DO NOTHING).
+    not stored again and keeps its first version (uq_device_call + ON CONFLICT
+    DO NOTHING), with one exception: a stored call that had no talk time
+    ("not_needed") and is resent with talk time gets that duration and becomes
+    "pending", i.e. its recording is wanted.
+
+    need_recording is read from the stored rows after that, in batch order:
+    every sent call whose recording is still wanted (pending / not_found).
     """
     # Calls may only be filed under one of the caller's own devices.
     device_id = _uuid(device_id, "device_id")
@@ -105,20 +115,46 @@ def receive_batch(
 
     stmt = pg_insert(models.Call).values(rows).on_conflict_do_nothing(constraint="uq_device_call")
     db.execute(stmt)
+    _gain_talk_time(db, device_id, rows)
     db.commit()
 
-    # Only ask the app for recordings we don't already have.
-    client_ids = [r["client_call_id"] for r in rows if r["duration_sec"] > 0]
-    already_have = {
+    client_ids = [r["client_call_id"] for r in rows]
+    wanted = {
         cid for (cid,) in db.query(models.Call.client_call_id).filter(
             models.Call.device_id == device_id,
             models.Call.client_call_id.in_(client_ids),
-            models.Call.recording_status == "uploaded",
+            models.Call.recording_status.notin_(NO_RECORDING_WANTED),
         )
     }
     return BatchResult(
         received=len(rows),
-        need_recording=[cid for cid in client_ids if cid not in already_have],
+        need_recording=[cid for cid in client_ids if cid in wanted],
+    )
+
+
+def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:
+    """Stored "not_needed" calls that this batch resends with talk time: take
+    the new duration and mark them "pending". Nothing else about the stored
+    call changes, and a call stored as missed/rejected/blocked never does."""
+    longest: dict[str, int] = {}  # a call sent twice in one batch: its longest duration
+    for r in rows:
+        if r["duration_sec"] > 0:
+            cid = r["client_call_id"]
+            longest[cid] = max(longest.get(cid, 0), r["duration_sec"])
+    if not longest:
+        return
+    resent = values(
+        column("client_call_id", String), column("duration_sec", Integer), name="resent",
+    ).data(list(longest.items()))
+    db.execute(
+        update(models.Call)
+        .where(
+            models.Call.device_id == device_id,
+            models.Call.client_call_id == resent.c.client_call_id,
+            models.Call.recording_status == "not_needed",
+            ~is_no_recording_direction_sql(models.Call.direction),
+        )
+        .values(duration_sec=resent.c.duration_sec, recording_status="pending")
     )
 
 

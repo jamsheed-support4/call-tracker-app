@@ -443,3 +443,71 @@ def test_export_row_fallbacks():
 ])
 def test_csv_safe(value, expected):
     assert csv_safe(value) == expected
+
+
+# ---------- receive_batch: need_recording follows the stored row ----------
+
+def set_status(db, cid, status):
+    db.query(models.Call).filter(models.Call.client_call_id == cid).update(
+        {models.Call.recording_status: status})
+    db.commit()
+
+
+def test_resend_with_talk_time_moves_not_needed_to_pending(db, make_agent):
+    a = make_agent()
+    first = call_service.receive_batch(db, a.id, a.device_id, [
+        call("x", "outgoing", 0, contact_name="First")])
+    assert first.need_recording == []
+    again = call_service.receive_batch(db, a.id, a.device_id, [
+        call("x", "outgoing", 75, contact_name="Second")])
+    assert again.need_recording == ["x"]
+    [row] = stored(client_call_id="x")
+    assert (row.duration_sec, row.recording_status, row.contact_name) == (75, "pending", "First")
+
+
+def test_talk_time_upgrade_only_touches_this_device(db, make_agent):
+    a, b = make_agent(), make_agent()
+    call_service.receive_batch(db, a.id, a.device_id, [call("x", duration=0)])
+    call_service.receive_batch(db, b.id, b.device_id, [call("x", duration=0)])
+    call_service.receive_batch(db, a.id, a.device_id, [call("x", duration=40)])
+    assert {(r.device_id, r.recording_status) for r in stored(client_call_id="x")} == {
+        (a.device_id, "pending"), (b.device_id, "not_needed")}
+
+
+def test_stored_missed_call_never_gains_talk_time(db, make_agent):
+    a = make_agent()
+    call_service.receive_batch(db, a.id, a.device_id, [call("m", "Missed", 0)])
+    again = call_service.receive_batch(db, a.id, a.device_id, [call("m", "incoming", 60)])
+    assert again.need_recording == []
+    [row] = stored(client_call_id="m")
+    assert (row.direction, row.duration_sec, row.recording_status) == ("Missed", 0, "not_needed")
+
+
+def test_resend_never_lowers_a_pending_call(db, make_agent):
+    a = make_agent()
+    call_service.receive_batch(db, a.id, a.device_id, [call("p", duration=50)])
+    # Stored row still wants its recording, whatever the resend says.
+    again = call_service.receive_batch(db, a.id, a.device_id, [call("p", duration=0)])
+    assert again.need_recording == ["p"]
+    [row] = stored(client_call_id="p")
+    assert (row.duration_sec, row.recording_status) == (50, "pending")
+
+
+@pytest.mark.parametrize("status,wanted", [
+    ("pending", True), ("not_found", True), ("uploaded", False), ("not_needed", False),
+])
+def test_need_recording_follows_stored_status(db, make_agent, status, wanted):
+    a = make_agent()
+    call_service.receive_batch(db, a.id, a.device_id, [call("s", "missed" if status == "not_needed" else "outgoing")])
+    set_status(db, "s", status)
+    again = call_service.receive_batch(db, a.id, a.device_id, [call("s", "outgoing", 30)])
+    assert again.need_recording == (["s"] if wanted else [])
+
+
+def test_same_call_twice_in_one_batch_zero_then_talk_time(db, make_agent):
+    a = make_agent()
+    result = call_service.receive_batch(db, a.id, a.device_id, [
+        call("d", duration=0), call("d", duration=20), call("d", duration=10)])
+    assert result.need_recording == ["d", "d", "d"]
+    [row] = stored(client_call_id="d")
+    assert (row.duration_sec, row.recording_status) == (20, "pending")

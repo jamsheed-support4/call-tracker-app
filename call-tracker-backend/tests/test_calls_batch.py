@@ -157,3 +157,12 @@ def test_batch_with_future_and_old_dates(api, agent):
     res = batch(api, agent, [call("f1", started_at=future), call("o1", started_at="2020-01-01T00:00:00+05:30")])
     assert res.status_code == 200
     assert len(stored(user_id=agent.id)) == 2
+
+
+def test_resend_with_talk_time_asks_for_recording(api, agent):
+    assert batch(api, agent, [call("z", "outgoing", 0)]).json() == {
+        "received": 1, "need_recording": []}
+    assert batch(api, agent, [call("z", "outgoing", 45)]).json() == {
+        "received": 1, "need_recording": ["z"]}
+    [row] = stored(client_call_id="z")
+    assert (row.duration_sec, row.recording_status) == (45, "pending")

@@ -21,6 +21,11 @@ def is_no_recording_direction(direction: Optional[str]) -> bool:
     return normalize_direction(direction) in NO_RECORDING_DIRECTIONS
 
 
+def is_no_recording_direction_sql(column):
+    """The same rule as is_no_recording_direction(), as a SQL condition."""
+    return func.lower(func.trim(column)).in_(NO_RECORDING_DIRECTIONS)
+
+
 # What counts as a missed call, for every report (dashboard summary and the
 # missed-call callback report): missed or rejected, any case.
 MISSED_DIRECTIONS = ("missed", "rejected")
