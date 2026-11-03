@@ -319,3 +319,39 @@ def test_list_and_delete_agree_on_zero(db, make_user):
     [(_, n)] = agent_service.list_agents(db)
     assert n == 0
     agent_service.delete_agent(db, uuid.UUID(a.id))
+
+
+# ---------- unique-email race: the DB constraint backs up the early check ----------
+
+@pytest.fixture
+def skip_email_check(monkeypatch):
+    """Simulate a concurrent request: the early check sees no clash, but by
+    commit time another user holds the email."""
+    monkeypatch.setattr(agent_service, "_email_taken", lambda *a, **kw: False)
+
+
+def test_create_email_race_is_conflict(db, make_user, skip_email_check):
+    make_user(email="taken@x.test")
+    with pytest.raises(Conflict) as e:
+        agent_service.create_agent(db, "Asha", "taken@x.test", None)
+    assert e.value.message == "A user with this email already exists"
+    assert user_count() == 1
+    # The session was rolled back and is usable again.
+    assert agent_service.create_agent(db, "Asha", "free@x.test", None).email == "free@x.test"
+
+
+def test_update_email_race_is_conflict(db, make_user, skip_email_check):
+    make_user(email="taken@x.test")
+    a = make_user(name="Old", email="old@x.test")
+    with pytest.raises(Conflict):
+        agent_service.update_agent(db, uuid.UUID(a.id), name="New", email="taken@x.test")
+    row = fresh(a.id)
+    assert (row.name, row.email) == ("Old", "old@x.test")
+
+
+def test_other_integrity_errors_are_not_reported_as_email(db, make_user, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    taken_code = make_user().connect_code
+    monkeypatch.setattr(agent_service.connect_code, "unique_code", lambda db: taken_code)
+    with pytest.raises(IntegrityError):
+        agent_service.create_agent(db, "Asha", "asha@x.test", None)

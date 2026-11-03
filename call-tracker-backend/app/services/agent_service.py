@@ -9,6 +9,7 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
@@ -21,12 +22,41 @@ PASSWORD_TOO_SHORT = f"Password must be at least {MIN_PASSWORD_LENGTH} character
 EMAIL_TAKEN = "A user with this email already exists"
 AGENT_NOT_FOUND = "Agent not found"
 
+# The DB's unique constraint on users.email (see alembic 0001_baseline).
+EMAIL_UNIQUE_CONSTRAINT = "users_email_key"
+
 
 def _check_password(password: Optional[str]) -> None:
     # Only a supplied password is checked; None/"" means "no password" or
     # "keep the current one", depending on the caller.
     if password and len(password) < MIN_PASSWORD_LENGTH:
         raise ValidationFailed(PASSWORD_TOO_SHORT)
+
+
+def _email_taken(db: Session, email: str, exclude_id: Optional[str] = None) -> bool:
+    """Whether another user already has this email. A friendly early check;
+    the DB constraint is the real guarantee (see _commit_user)."""
+    q = db.query(models.User.id).filter(models.User.email == email)
+    if exclude_id is not None:
+        q = q.filter(models.User.id != exclude_id)
+    return q.first() is not None
+
+
+def _commit_user(db: Session) -> None:
+    """Commit a user insert/update, turning an email clash into Conflict.
+
+    Two requests with the same email can both pass _email_taken before either
+    commits; the second then hits users_email_key. Any other integrity error
+    is not ours to explain and is re-raised.
+    """
+    try:
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        diag = getattr(e.orig, "diag", None)
+        if getattr(diag, "constraint_name", None) == EMAIL_UNIQUE_CONSTRAINT:
+            raise Conflict(EMAIL_TAKEN) from e
+        raise
 
 
 def call_count_expr(user_id):
@@ -69,8 +99,7 @@ def create_agent(db: Session, name: str, email: str, password: Optional[str]) ->
     _check_password(password)
 
     # Don't allow duplicate emails.
-    existing = db.query(models.User).filter(models.User.email == email.lower()).first()
-    if existing:
+    if _email_taken(db, email.lower()):
         raise Conflict(EMAIL_TAKEN)
 
     new_agent = models.User(
@@ -82,7 +111,7 @@ def create_agent(db: Session, name: str, email: str, password: Optional[str]) ->
         connect_code=connect_code.unique_code(db),
     )
     db.add(new_agent)
-    db.commit()
+    _commit_user(db)
     db.refresh(new_agent)
     return new_agent
 
@@ -130,12 +159,7 @@ def update_agent(
 
     # The new email must not belong to a DIFFERENT user.
     email = email.lower()
-    clash = (
-        db.query(models.User)
-        .filter(models.User.email == email, models.User.id != agent.id)
-        .first()
-    )
-    if clash:
+    if _email_taken(db, email, exclude_id=agent.id):
         raise Conflict(EMAIL_TAKEN)
 
     agent.name = name
@@ -144,7 +168,7 @@ def update_agent(
         agent.password_hash = hash_password(password)
     if is_active is not None:
         agent.is_active = is_active
-    db.commit()
+    _commit_user(db)
     db.refresh(agent)
 
     return agent, call_count(db, agent)
