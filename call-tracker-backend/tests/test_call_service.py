@@ -511,3 +511,22 @@ def test_same_call_twice_in_one_batch_zero_then_talk_time(db, make_agent):
     assert result.need_recording == ["d", "d", "d"]
     [row] = stored(client_call_id="d")
     assert (row.duration_sec, row.recording_status) == (20, "pending")
+
+
+# ---------- receive_batch: size cap ----------
+
+def test_batch_at_the_cap_is_stored(db, make_agent):
+    a = make_agent()
+    n = call_service.MAX_BATCH_CALLS
+    result = call_service.receive_batch(db, a.id, a.device_id, [call(str(i)) for i in range(n)])
+    assert result.received == n
+    assert len(stored(device_id=a.device_id)) == n
+
+
+def test_batch_over_the_cap_is_rejected_before_anything_is_stored(db, make_agent):
+    a = make_agent()
+    calls = [call(str(i)) for i in range(call_service.MAX_BATCH_CALLS + 1)]
+    with pytest.raises(ValidationFailed) as e:
+        call_service.receive_batch(db, a.id, a.device_id, calls)
+    assert e.value.message == call_service.BATCH_TOO_LARGE
+    assert stored(device_id=a.device_id) == []

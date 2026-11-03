@@ -166,3 +166,12 @@ def test_resend_with_talk_time_asks_for_recording(api, agent):
         "received": 1, "need_recording": ["z"]}
     [row] = stored(client_call_id="z")
     assert (row.duration_sec, row.recording_status) == (45, "pending")
+
+
+def test_batch_over_2000_calls_is_422(api, agent):
+    res = batch(api, agent, [call(str(i)) for i in range(2001)])
+    assert res.status_code == 422
+    assert res.json() == {
+        "detail": "Too many calls in one batch: send at most 2000 per request"}
+    assert stored(user_id=agent.id) == []
+    assert batch(api, agent, [call(str(i)) for i in range(2000)]).json()["received"] == 2000

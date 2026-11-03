@@ -51,6 +51,14 @@ def _uuid(value: Union[str, uuid.UUID], name: str) -> str:
 
 # ---------- sync from the phone ----------
 
+# Most calls one /calls/batch may carry. The Android app sends one page of
+# CallLogReader.DEFAULT_LIMIT (200) per request, so this is 10x headroom; it
+# also keeps the INSERT well under Postgres's bind-parameter limit.
+MAX_BATCH_CALLS = 2000
+BATCH_TOO_LARGE = (
+    f"Too many calls in one batch: send at most {MAX_BATCH_CALLS} per request"
+)
+
 # Stored statuses that mean "we still want this call's recording".
 NO_RECORDING_WANTED = ("uploaded", "not_needed")
 
@@ -100,6 +108,10 @@ def receive_batch(
     need_recording is read from the stored rows after that, in batch order:
     every sent call whose recording is still wanted (pending / not_found).
     """
+    calls = list(calls)
+    if len(calls) > MAX_BATCH_CALLS:
+        raise ValidationFailed(BATCH_TOO_LARGE)
+
     # Calls may only be filed under one of the caller's own devices.
     device_id = _uuid(device_id, "device_id")
     user_id = _uuid(user_id, "user_id")
