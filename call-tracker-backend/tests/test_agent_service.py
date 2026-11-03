@@ -283,3 +283,39 @@ def test_delete_refuses_admins(db, make_user):
     with pytest.raises(NotFound):
         agent_service.delete_agent(db, uuid.UUID(admin.id))
     assert fresh(admin.id) is not None
+
+
+# ---------- call_count: one definition everywhere ----------
+
+def test_call_count_includes_calls_on_agents_devices(db, make_user):
+    a = with_device(make_user(name="Asha"))
+    other = with_device(make_user(name="Binu"))
+    add_call(a)                     # a's own call on a's device
+    add_call(a, user_id=other.id)   # on a's device, attributed to Binu
+    add_call(other)                 # Binu's own call: not a's
+
+    counts = {u.name: n for u, n in agent_service.list_agents(db)}
+    assert counts == {"Asha": 2, "Binu": 2}
+
+    _, n = agent_service.update_agent(db, uuid.UUID(a.id), name="Asha", email=fresh(a.id).email)
+    assert n == 2
+    _, n = agent_service.regenerate_connect_code(db, uuid.UUID(a.id))
+    assert n == 2
+    with pytest.raises(Conflict) as e:
+        agent_service.delete_agent(db, uuid.UUID(a.id))
+    assert "has 2 calls" in e.value.message
+
+
+def test_call_count_does_not_double_count(db, make_user):
+    # A call that is both attributed to the agent and on their device counts once.
+    a = with_device(make_user())
+    add_call(a)
+    assert agent_service.call_count(db, fresh(a.id)) == 1
+
+
+def test_list_and_delete_agree_on_zero(db, make_user):
+    a = make_user()
+    add_device(a.id)
+    [(_, n)] = agent_service.list_agents(db)
+    assert n == 0
+    agent_service.delete_agent(db, uuid.UUID(a.id))

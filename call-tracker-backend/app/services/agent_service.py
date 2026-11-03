@@ -8,7 +8,7 @@ Each write function commits its own change, exactly once.
 import uuid
 from typing import Optional
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -29,8 +29,38 @@ def _check_password(password: Optional[str]) -> None:
         raise ValidationFailed(PASSWORD_TOO_SHORT)
 
 
-def _call_count(db: Session, agent: models.User) -> int:
-    return db.query(func.count(models.Call.id)).filter(models.Call.user_id == agent.id).scalar()
+def call_count_expr(user_id):
+    """SQL count of an agent's calls: the one definition every endpoint uses.
+
+    A call counts if it is attributed to the agent (user_id) OR was recorded on
+    one of the agent's devices. The device half matters for delete: deleting
+    the agent removes their device rows, which calls.device_id references, so
+    any such call must block the delete. Using the same count everywhere means
+    the list never shows 0 for an agent that delete then refuses.
+
+    `user_id` is a plain id, or models.User.id to correlate inside a query
+    over users (see list_agents).
+    """
+    # correlate_except: any other table referenced (users, in list_agents)
+    # comes from the enclosing query, never from this subquery's own FROM.
+    agent_devices = (
+        select(models.Device.id)
+        .where(models.Device.user_id == user_id)
+        .correlate_except(models.Device)
+    )
+    return (
+        select(func.count(models.Call.id))
+        .where(or_(
+            models.Call.user_id == user_id,
+            models.Call.device_id.in_(agent_devices),
+        ))
+        .correlate_except(models.Call)
+        .scalar_subquery()
+    )
+
+
+def call_count(db: Session, agent: models.User) -> int:
+    return db.scalar(select(call_count_expr(agent.id)))
 
 
 def create_agent(db: Session, name: str, email: str, password: Optional[str]) -> models.User:
@@ -59,15 +89,9 @@ def create_agent(db: Session, name: str, email: str, password: Optional[str]) ->
 
 def list_agents(db: Session) -> list[tuple[models.User, int]]:
     """Every agent (admins excluded) with their call count, ordered by name."""
-    # One grouped count over calls, outer-joined so agents with 0 calls still appear.
-    counts = (
-        db.query(models.Call.user_id, func.count(models.Call.id).label("call_count"))
-        .group_by(models.Call.user_id)
-        .subquery()
-    )
+    # A correlated count per agent; agents with 0 calls get 0.
     rows = (
-        db.query(models.User, func.coalesce(counts.c.call_count, 0))
-        .outerjoin(counts, counts.c.user_id == models.User.id)
+        db.query(models.User, call_count_expr(models.User.id))
         .filter(models.User.role == "agent")
         .order_by(models.User.name)
         .all()
@@ -123,7 +147,7 @@ def update_agent(
     db.commit()
     db.refresh(agent)
 
-    return agent, _call_count(db, agent)
+    return agent, call_count(db, agent)
 
 
 def regenerate_connect_code(db: Session, agent_id: uuid.UUID) -> tuple[models.User, int]:
@@ -137,26 +161,17 @@ def regenerate_connect_code(db: Session, agent_id: uuid.UUID) -> tuple[models.Us
     db.commit()
     db.refresh(agent)
 
-    return agent, _call_count(db, agent)
+    return agent, call_count(db, agent)
 
 
 def delete_agent(db: Session, agent_id: uuid.UUID) -> None:
     """Delete an agent and their device rows. Refused if they have any calls."""
     agent = get_agent(db, agent_id)
 
-    # Block deletion if ANY call belongs to this agent — either by user_id, or
-    # recorded on one of their devices (deleting that device would orphan the call).
-    agent_devices = db.query(models.Device.id).filter(models.Device.user_id == agent.id)
-    call_count = (
-        db.query(func.count(models.Call.id))
-        .filter(or_(
-            models.Call.user_id == agent.id,
-            models.Call.device_id.in_(agent_devices),
-        ))
-        .scalar()
-    )
-    if call_count > 0:
-        raise Conflict(f"Cannot delete: this agent has {call_count} calls. Disable them instead.")
+    # Block deletion if ANY call counts as this agent's (see call_count_expr).
+    n = call_count(db, agent)
+    if n > 0:
+        raise Conflict(f"Cannot delete: this agent has {n} calls. Disable them instead.")
 
     # Zero calls: remove their device rows, then the agent. No calls/recordings touched.
     db.query(models.Device).filter(models.Device.user_id == agent.id).delete(synchronize_session=False)

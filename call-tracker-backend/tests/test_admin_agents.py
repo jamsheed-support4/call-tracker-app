@@ -130,6 +130,16 @@ def test_list_agents_empty(api, admin):
     assert api.get("/admin/agents", headers=admin.headers).json() == []
 
 
+def test_list_counts_calls_on_agents_device_like_delete(api, admin, new_agent, make_user):
+    a = new_agent(name="Asha")
+    other = make_user(role="agent", name="Binu")
+    add_call(a, user_id=other.id)  # on a's device, attributed to Binu
+    body = {x["name"]: x["call_count"] for x in api.get("/admin/agents", headers=admin.headers).json()}
+    assert body == {"Asha": 1, "Binu": 1}
+    res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+    assert res.json() == {"detail": "Cannot delete: this agent has 1 calls. Disable them instead."}
+
+
 # ---------- PUT /admin/agents/{id} ----------
 
 def test_update_agent(api, admin, new_agent):
