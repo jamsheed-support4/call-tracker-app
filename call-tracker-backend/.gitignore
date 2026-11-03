@@ -20,3 +20,6 @@ recordings/
 
 # OS / editor junk
 .DS_Store
+
+# Schema-only dump of production (reference only)
+prod_schema.sql

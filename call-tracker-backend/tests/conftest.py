@@ -2,7 +2,7 @@
 
 The backend uses Postgres-only features (ON CONFLICT, FILTER, timezone()), so the
 tests need a real Postgres. They use ONLY the database named by TEST_DATABASE_URL
-(created if missing), which must be on a local host. .env is never read here: it
+(dropped and recreated on every run), which must be on a local host. .env is never read here: it
 holds the production DATABASE_URL, and the tests must never reach that server.
 
 With docker compose running:
@@ -43,17 +43,21 @@ if not (_target.database or "").endswith("_test"):
         returncode=2,
     )
 
-# Create the test database if it doesn't exist yet.
+# Start from an empty test database every run, so the schema below is built
+# purely by the Alembic migrations (and the migrations themselves get tested).
 _admin = create_engine(_target.set(database="postgres"), isolation_level="AUTOCOMMIT")
 with _admin.connect() as conn:
-    exists = conn.execute(
-        text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": _target.database}
-    ).scalar()
-    if not exists:
-        conn.execute(text(f'CREATE DATABASE "{_target.database}"'))
+    conn.execute(text(f'DROP DATABASE IF EXISTS "{_target.database}" WITH (FORCE)'))
+    conn.execute(text(f'CREATE DATABASE "{_target.database}"'))
 _admin.dispose()
 
 # Env vars win over .env in pydantic-settings, so the app now uses the test DB.
 # Set unconditionally so a prod value in the shell or .env can never leak in.
 os.environ["DATABASE_URL"] = _test_url
 os.environ["SECRET_KEY"] = "test-secret-key"
+
+# Build the schema exactly as production gets it: alembic upgrade head.
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+
+command.upgrade(Config(os.path.join(BACKEND_DIR, "alembic.ini")), "head")

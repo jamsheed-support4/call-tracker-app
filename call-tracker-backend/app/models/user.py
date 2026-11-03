@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, DateTime
+from sqlalchemy import Column, String, Boolean, DateTime, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -18,8 +18,10 @@ class User(Base):
     password_hash = Column(String)
     role = Column(String, nullable=False, default="agent")  # 'admin' or 'agent'
     # Short pairing code an agent types on their phone (see connect_code.py).
-    # Admins leave it NULL; every agent has one.
-    connect_code = Column(String, unique=True)
+    # Admins leave it NULL; every agent has one. Uniqueness comes from the
+    # uq_users_connect_code index in __table_args__ (production has only that
+    # index, no separate UNIQUE constraint).
+    connect_code = Column(String)
     is_active = Column(Boolean, nullable=False, default=True)
     # The phone this agent is currently paired to. Agent tokens are bound to it,
     # so pairing a new phone cuts off the old one ("newest device wins").
@@ -30,3 +32,7 @@ class User(Base):
 
     devices = relationship("Device", back_populates="user")
     calls = relationship("Call", back_populates="user")
+
+    __table_args__ = (
+        Index("uq_users_connect_code", "connect_code", unique=True),
+    )

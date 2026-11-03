@@ -9,3 +9,4 @@ python-jose[cryptography]
 python-multipart
 boto3
 imageio-ffmpeg==0.6.0
+alembic

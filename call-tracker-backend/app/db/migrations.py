@@ -1,4 +1,9 @@
-"""Idempotent schema fixes run on every boot (create_all never alters tables)."""
+"""UNUSED — kept for reference only. Nothing imports or calls these functions.
+
+These idempotent fixes used to run on every boot, next to create_all. The schema
+is now managed by Alembic (see alembic/versions/0001_baseline.py, which already
+includes their schema changes). Delete this file once production is on Alembic.
+"""
 from app import models
 from app.db.session import SessionLocal, engine
 from app.services import connect_code

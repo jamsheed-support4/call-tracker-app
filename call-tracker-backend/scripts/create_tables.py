@@ -1,6 +1,12 @@
-from app.db.session import Base, engine
-from app import models  # noqa: F401  (importing registers the tables)
+"""Removed: tables are no longer created with create_all.
 
-print("Creating tables...")
-Base.metadata.create_all(bind=engine)
-print("Done. Tables created in call_tracker.")
+The schema is managed by Alembic. From call-tracker-backend, run:
+
+    alembic upgrade head
+
+(Set DATABASE_URL first — without it, the URL comes from .env, which is production.)
+The Docker image does this automatically on start (docker-entrypoint.sh).
+"""
+import sys
+
+sys.exit(__doc__)

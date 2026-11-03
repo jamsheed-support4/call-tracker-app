@@ -3,25 +3,14 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import models  # noqa: F401  (registers every table before create_all)
 from app.api.routes import (
     admin_account, admin_agents, admin_calls, admin_health, admin_stats,
     auth, calls, devices, health, recordings,
 )
-from app.db.migrations import (
-    _migrate_connect_codes, _migrate_device_binding, _migrate_unanswered_calls,
-)
-from app.db.session import Base, engine
 
 
-Base.metadata.create_all(bind=engine)  # safety: ensure tables exist
-
-
-# Device binding first: it is pure DDL, and _migrate_connect_codes' backfill runs
-# ORM queries that select every User column — including current_device_id.
-_migrate_device_binding()
-_migrate_connect_codes()
-_migrate_unanswered_calls()
+# The schema is managed by Alembic (alembic upgrade head runs in
+# docker-entrypoint.sh before the app starts), not created here.
 
 
 app = FastAPI(title="Dialync API")

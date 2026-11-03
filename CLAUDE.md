@@ -34,6 +34,19 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - Frontend: Next.js + Tailwind. API base URL comes from
   `NEXT_PUBLIC_API_URL` (set on Vercel), falling back to localhost.
 - DB connection uses the `postgresql+psycopg2://` driver prefix.
+- Schema is managed by **Alembic** (`call-tracker-backend/alembic/`). The app
+  never creates tables itself. `docker-entrypoint.sh` runs
+  `alembic upgrade head` and then starts uvicorn. `alembic/env.py` reads
+  `DATABASE_URL` from `app.core.config` and uses the models' metadata.
+  `0001_baseline` reproduces the production schema exactly (column order,
+  constraint and index names). Any schema change = edit the model **and** add a
+  new migration (`alembic revision --autogenerate -m "..."`, then review it);
+  `alembic check` must report no differences.
+- **Running alembic on the host:** without `DATABASE_URL` set, the URL falls
+  back to `.env`, which may hold the **production** URL. Set `DATABASE_URL` to a
+  local DB first, or run it inside the container (`docker compose exec api alembic ...`).
+  `alembic/env.py` refuses any non-local host (anything but localhost/127.0.0.1/
+  ::1/db/host.docker.internal) unless `ALLOW_PROD_MIGRATIONS=1` is set.
 
 ## How key things work (don't reinvent these)
 
@@ -66,7 +79,9 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - Recording upload/storage and the swappable `storage.py` design.
 - `/admin/calls`, `/admin/stats`, agent management endpoints and their
   `require_admin` protection.
-- `models.py` schema, unless the task is a deliberate schema change.
+- The models' schema (`app/models/`) and existing Alembic migrations, unless
+  the task is a deliberate schema change (then add a new migration; never edit
+  an applied one).
 - The Vercel/Render env-var based config (don't hardcode URLs or secrets).
 
 Never commit secrets. `.env` files and `venv/` are gitignored and must stay
@@ -74,13 +89,27 @@ that way.
 
 ## Running locally
 
-- Backend: from `call-tracker-backend`, activate venv, then
-  `uvicorn main:app --reload --host 0.0.0.0`. API docs at `/docs`.
+- Backend: from `call-tracker-backend`, `docker compose up --build` (Postgres 18
+  + API; Alembic builds the schema on start). API docs at `/docs`.
+  Tests: `TEST_DATABASE_URL=postgresql+psycopg2://dialync:dialync@localhost:5433/call_tracker_test pytest`
+  (the test DB is dropped, recreated and migrated with `alembic upgrade head`
+  every run).
 - Frontend: from `frontend`, `npm run dev` (http://localhost:3000).
 - Deploys are automatic on `git push` (Render for backend, Vercel for
   frontend).
 
 ## Known production TODO (context, not current tasks)
+
+- Production is not on Alembic yet. Render currently starts the app with
+  `uvicorn main:app` (not the Dockerfile), so it does not run migrations at all.
+  To switch production over: run `alembic stamp 0001_baseline` against it once (with
+  `ALLOW_PROD_MIGRATIONS=1`)
+  (its schema already matches the baseline), then make Render run
+  `alembic upgrade head` before uvicorn (and set `ALLOW_PROD_MIGRATIONS=1` in
+  Render's env) (deploy via the Dockerfile, or put it in
+  the start command). Never run `upgrade head` on an unstamped production, or it
+  tries to create tables that already exist. Afterwards, delete
+  `app/db/migrations.py`, which is kept unused for reference.
 
 - `DEFAULT_LIMIT` in the Android app is set low (testing) — set to ~200 for
   production.

@@ -23,3 +23,5 @@ requirements-dev.txt
 CLAUDE.md
 Dockerfile
 docker-compose.yml
+# Schema-only dump of production (reference only)
+prod_schema.sql
