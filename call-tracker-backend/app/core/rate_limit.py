@@ -21,13 +21,15 @@ _last_prune = 0.0
 
 
 def client_ip(request: Request) -> str:
-    # Behind Render's proxy the real client is the first X-Forwarded-For entry;
-    # request.client is the proxy itself. Local dev has no header.
+    # Behind Render's proxy request.client is the proxy itself. Render appends the
+    # address it saw to X-Forwarded-For, so the LAST entry is the real client.
+    # Earlier entries come from the client and can be forged, so never use them.
+    # Local dev has no header.
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        last = forwarded.split(",")[-1].strip()
+        if last:
+            return last
     return request.client.host if request.client else "unknown"
 
 

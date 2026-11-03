@@ -142,21 +142,34 @@ def test_successful_login_clears_failures(api, admin):
     assert login(api, "admin@test.local", PASSWORD).status_code == 200
 
 
-def test_throttle_is_per_ip_from_x_forwarded_for(api, admin):
+def test_throttle_is_per_ip_from_last_x_forwarded_for_entry(api, admin):
+    # Render appends the real client address, so it is the last entry.
     for _ in range(5):
-        login(api, "admin@test.local", "wrong", ip="1.1.1.1, 10.0.0.1")
+        login(api, "admin@test.local", "wrong", ip="10.0.0.1, 1.1.1.1")
     assert login(api, "admin@test.local", PASSWORD, ip="1.1.1.1").status_code == 429
     assert login(api, "admin@test.local", PASSWORD, ip="2.2.2.2").status_code == 200
     # No header: the TestClient's own address, not blocked either.
     assert login(api, "admin@test.local", PASSWORD).status_code == 200
 
 
-def test_throttle_bypassed_by_rotating_x_forwarded_for(api, admin):
-    # SUSPECTED BUG (pinned): the first X-Forwarded-For entry is client-supplied,
-    # so changing it on every request means the block never triggers.
-    for i in range(20):
-        res = login(api, "admin@test.local", "wrong", ip=f"9.9.9.{i}")
+def test_spoofed_leading_x_forwarded_for_entries_do_not_bypass_throttle(api, admin):
+    # A client can prepend anything it likes; the proxy-added last entry stays the same.
+    for i in range(5):
+        res = login(api, "admin@test.local", "wrong", ip=f"9.9.9.{i}, 203.0.113.7")
         assert res.status_code == 401
+    res = login(api, "admin@test.local", PASSWORD, ip="9.9.9.99, 8.8.8.8, 203.0.113.7")
+    assert res.status_code == 429
+    assert res.json() == {"detail": "Too many failed attempts. Please try again in a few minutes."}
+
+
+def test_spoofed_entries_do_not_bypass_connect_throttle(api, make_user):
+    a = make_user(role="agent")
+    for i in range(5):
+        api.post("/devices/connect", json={"connect_code": "DIAL-2222-3333-4444"},
+                 headers={"X-Forwarded-For": f"9.9.9.{i}, 203.0.113.7"})
+    res = api.post("/devices/connect", json={"connect_code": a.connect_code},
+                   headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.7"})
+    assert res.status_code == 429
 
 
 def test_throttle_shared_with_connect_code(api, admin):
