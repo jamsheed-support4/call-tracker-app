@@ -19,8 +19,9 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable, Optional
 
+from app.core.constants import is_missed, normalize_direction
+
 CASE_WINDOW = timedelta(hours=24)
-MISSED_DIRECTIONS = ("missed", "rejected")
 
 # (key, upper bound in seconds, exclusive) for called_back response times.
 BUCKETS = (
@@ -37,10 +38,6 @@ def phone_key(number: Optional[str]) -> str:
     """Last 10 digits of a phone number, so +919645361976, 09645361976 and
     9645361976 all match. Empty string if there are no digits."""
     return _NON_DIGITS.sub("", number or "")[-10:]
-
-
-def _direction(value: Optional[str]) -> str:
-    return (value or "").strip().lower()
 
 
 @dataclass
@@ -105,8 +102,8 @@ def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
                 open_case.status = "not_called_back"
                 open_case = None
 
-            d = _direction(c.direction)
-            if d in MISSED_DIRECTIONS:
+            d = normalize_direction(c.direction)
+            if is_missed(c.direction):
                 if open_case:
                     open_case.attempts += 1
                 else:
@@ -223,7 +220,7 @@ def _events(case: Case) -> list[dict]:
         {
             "call_id": str(e.id),
             "at": e.started_at,
-            "type": _direction(e.direction),
+            "type": normalize_direction(e.direction),
             "duration_sec": e.duration_sec or 0,
         }
         for e in case.events

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.api.deps import get_db, require_admin
-from app.core.constants import IST
+from app.core.constants import IST, is_missed_sql
 from app.schemas.stats import DailyCount, StatsSummary, TopCaller
 from app.services import missed_callbacks
 
@@ -45,7 +45,7 @@ def stats_summary(db: Session = Depends(get_db), admin: models.User = Depends(re
 
     totals = db.query(
         func.count(Call.id).label("total"),
-        func.count(Call.id).filter(Call.direction == "missed").label("missed"),
+        func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
         func.avg(Call.duration_sec).filter(Call.duration_sec > 0).label("avg_duration"),
     ).one()
     total = totals.total or 0

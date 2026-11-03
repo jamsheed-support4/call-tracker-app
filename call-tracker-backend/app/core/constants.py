@@ -2,6 +2,8 @@
 from datetime import timedelta, timezone
 from typing import Optional
 
+from sqlalchemy import func
+
 
 # Call types that never have a conversation, so never a recording. Some phones
 # log ring time as the duration of a missed call; it must not count as talk time.
@@ -10,8 +12,27 @@ NO_RECORDING_DIRECTIONS = ("missed", "rejected", "blocked")
 ANSWERED_DIRECTIONS = ("incoming", "outgoing")
 
 
+def normalize_direction(direction: Optional[str]) -> str:
+    """Call type as compared everywhere: trimmed, lower-case, '' for None."""
+    return (direction or "").strip().lower()
+
+
 def is_no_recording_direction(direction: Optional[str]) -> bool:
-    return (direction or "").strip().lower() in NO_RECORDING_DIRECTIONS
+    return normalize_direction(direction) in NO_RECORDING_DIRECTIONS
+
+
+# What counts as a missed call, for every report (dashboard summary and the
+# missed-call callback report): missed or rejected, any case.
+MISSED_DIRECTIONS = ("missed", "rejected")
+
+
+def is_missed(direction: Optional[str]) -> bool:
+    return normalize_direction(direction) in MISSED_DIRECTIONS
+
+
+def is_missed_sql(column):
+    """The same rule as is_missed(), as a SQL condition on a direction column."""
+    return func.lower(func.trim(column)).in_(MISSED_DIRECTIONS)
 
 
 # Shortest password accepted anywhere passwords are set (admin change-password,

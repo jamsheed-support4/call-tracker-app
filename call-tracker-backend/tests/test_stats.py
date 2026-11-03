@@ -46,8 +46,8 @@ def test_summary_known_dataset(api, admin, new_agent):
     add_call(asha, "missed", ist_day(0, 11), 0)
     add_call(asha, "incoming", ist_day(2, 10), 50)
     add_call(asha, "outgoing", ist_day(20, 10), 30)    # counted in totals, outside the trend
-    add_call(binu, "Missed", ist_day(0, 9), 0)          # not "missed": case-sensitive
-    add_call(binu, "rejected", ist_day(1, 10), 0)       # not counted as missed either
+    add_call(binu, "Missed", ist_day(0, 9), 0)          # missed, any case
+    add_call(binu, " rejected ", ist_day(1, 10), 0)     # rejected counts as missed
     add_call(binu, "outgoing", ist_day(13, 0, 0), 0)    # first trend day, at midnight IST
     add_call(binu, "outgoing", ist_day(14, 23, 59), 0)  # the day before the trend
 
@@ -58,8 +58,8 @@ def test_summary_known_dataset(api, admin, new_agent):
     # 4 calls each: tie broken by name.
     assert body["top_caller"] == {"user_id": asha.id, "name": "Asha", "call_count": 4}
     assert body["avg_duration_seconds"] == 60.0  # (100 + 50 + 30) / 3, zero-length calls skipped
-    assert body["missed_calls"] == 1
-    assert body["missed_call_rate"] == 0.125
+    assert body["missed_calls"] == 3
+    assert body["missed_call_rate"] == 0.375
 
     daily = body["daily_counts"]
     assert len(daily) == 14
@@ -94,6 +94,31 @@ def test_summary_empty(api, admin):
         "missed_calls": 0, "missed_call_rate": 0.0,
     }
     assert [d["count"] for d in body["daily_counts"]] == [0] * 14
+
+
+def test_summary_and_callback_report_agree_on_missed(api, admin, agent):
+    directions = ("missed", "MISSED", "Rejected", " rejected", "blocked", "incoming", "outgoing")
+    for i, direction in enumerate(directions):  # one customer each, so one case each
+        add_call(agent, direction, ist_day(2, 10), 0, number=f"900000000{i}")
+    summary = get(api, admin, "/admin/stats/summary")
+    report = get(api, admin, "/admin/stats/missed-callbacks")
+    assert summary["missed_calls"] == 4
+    assert report["summary"]["missed_cases"] == 4
+
+
+@pytest.mark.parametrize("direction,missed", [
+    ("missed", True), ("Missed", True), (" REJECTED ", True), ("rejected", True),
+    ("blocked", False), ("incoming", False), ("outgoing", False), ("", False), (None, False),
+])
+def test_is_missed_python_and_sql_agree(clean_db, direction, missed):
+    from sqlalchemy import literal, select
+
+    from app.core.constants import is_missed, is_missed_sql
+    from app.db.session import engine
+
+    assert is_missed(direction) is missed
+    with engine.connect() as conn:
+        assert bool(conn.execute(select(is_missed_sql(literal(direction)))).scalar()) is missed
 
 
 # ---------- /admin/stats/missed-callbacks ----------
