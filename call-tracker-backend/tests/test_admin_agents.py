@@ -94,10 +94,24 @@ def test_create_agent_missing_fields_is_422(api, admin):
 
 def test_create_agent_accepts_any_email_string(api, admin):
     # Current behaviour: email is not validated as an address.
-    res = api.post("/admin/agents", headers=admin.headers, json={"name": "", "email": "not-an-email"})
+    res = api.post("/admin/agents", headers=admin.headers, json={"name": "Asha", "email": "not-an-email"})
     assert res.status_code == 200
     assert res.json()["email"] == "not-an-email"
-    assert res.json()["name"] == ""
+
+
+BLANKS = ["", " ", "  \t\n "]
+
+
+@pytest.mark.parametrize("field", ["name", "email"])
+@pytest.mark.parametrize("blank", BLANKS)
+def test_create_agent_blank_name_or_email_is_422(api, admin, field, blank):
+    body = {"name": "Asha", "email": "asha@x.test", field: blank}
+    res = api.post("/admin/agents", headers=admin.headers, json=body)
+    assert res.status_code == 422
+    [err] = res.json()["detail"]
+    assert err["loc"] == ["body", field]
+    assert err["msg"] == "Value error, must not be blank"
+    assert api.get("/admin/agents", headers=admin.headers).json() == []
 
 
 # ---------- GET /admin/agents ----------
@@ -256,6 +270,22 @@ def test_update_requires_name_and_email(api, admin, make_user):
     a = make_user(role="agent")
     assert api.put(f"/admin/agents/{a.id}", headers=admin.headers,
                    json={"is_active": False}).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["name", "email"])
+@pytest.mark.parametrize("blank", BLANKS)
+def test_update_blank_name_or_email_is_422(api, admin, make_user, field, blank):
+    a = make_user(role="agent", name="Old")
+    body = {"name": "New", "email": a.email, field: blank}
+    res = api.put(f"/admin/agents/{a.id}", headers=admin.headers, json=body)
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"] == ["body", field]
+    assert user_row(a.id).name == "Old"
+
+
+def test_names_with_surrounding_spaces_are_kept_as_sent(api, admin):
+    res = api.post("/admin/agents", headers=admin.headers, json={"name": " Asha ", "email": "a@x.test"})
+    assert (res.status_code, res.json()["name"]) == (200, " Asha ")
 
 
 # ---------- POST /admin/agents/{id}/regenerate-code ----------
