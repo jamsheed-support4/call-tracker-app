@@ -73,14 +73,20 @@ def test_admin_login_success(api, admin):
     assert api.get("/admin/agents", headers=bearer(body["access_token"])).status_code == 200
 
 
-def test_agent_password_login_token_never_expires_and_is_not_device_bound(api, make_user):
+def test_agent_cannot_log_in_with_password(api, make_user):
+    # Agents pair by connect code only; the right password gets the generic 401.
     a = make_user(role="agent", name="Asha")
-    res = login(api, a.email, PASSWORD)
-    assert res.status_code == 200
-    body = res.json()
-    assert body["user"] == {"id": a.id, "name": "Asha", "email": a.email, "role": "agent"}
-    c = claims(body["access_token"])
-    assert c == {"sub": a.id, "role": "agent"}  # no exp, no device claims
+    for password in (PASSWORD, "wrong-password"):
+        res = login(api, a.email, password)
+        assert res.status_code == 401
+        assert res.json() == {"detail": "Incorrect email or password"}
+
+
+def test_agent_password_attempts_count_toward_throttle(api, make_user, admin):
+    a = make_user(role="agent")
+    for _ in range(5):
+        login(api, a.email, PASSWORD)
+    assert login(api, "admin@test.local", PASSWORD).status_code == 429
 
 
 def test_login_email_is_case_insensitive(api, admin):
@@ -107,7 +113,7 @@ def test_login_agent_without_password_cannot_log_in(api, make_user):
 
 
 def test_login_disabled_user(api, make_user):
-    a = make_user(role="agent", is_active=False)
+    a = make_user(role="admin", is_active=False)
     res = login(api, a.email, PASSWORD)
     assert res.status_code == 403
     assert res.json() == {"detail": "Account disabled"}

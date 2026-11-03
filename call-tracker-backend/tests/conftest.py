@@ -156,6 +156,13 @@ def bearer(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+def legacy_agent_token(user_id):
+    """The non-expiring, not-device-bound token agent password login used to
+    issue. Agents can no longer log in with a password, but such tokens may
+    still be on phones."""
+    return create_token(user_id=user_id, role="agent", expires_in=None)
+
+
 @pytest.fixture
 def make_user(clean_db, password_hash):
     """Insert a user directly. Agents get a connect code, admins don't."""

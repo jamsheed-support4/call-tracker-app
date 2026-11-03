@@ -22,19 +22,22 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
             headers={"Retry-After": str(wait)},
         )
     user = db.query(models.User).filter(models.User.email == form.username.lower()).first()
-    # password_hash is NULL for agents onboarded by connect code — such an account
-    # can never be logged into with a password, so fail it like a wrong password.
-    if not user or not user.password_hash or not verify_password(form.password, user.password_hash):
+    # Password login is for admins only. Agents pair their phone with a connect
+    # code (POST /devices/connect), which issues a device-bound token; a password
+    # token would not be device-bound and would escape "newest device wins".
+    # An agent, a missing password or a wrong one all fail the same way, so the
+    # response doesn't reveal which accounts are agents.
+    if (
+        not user
+        or user.role == "agent"
+        or not user.password_hash
+        or not verify_password(form.password, user.password_hash)
+    ):
         rate_limit.record_failure(ip)
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account disabled")
-    # Agents (phone app) get a non-expiring token so background sync never stops;
-    # disabling the agent (is_active=False) revokes it. Admins keep the 12h expiry.
-    if user.role == "agent":
-        token = create_token(user_id=user.id, role=user.role, expires_in=None)
-    else:
-        token = create_token(user_id=user.id, role=user.role)
+    token = create_token(user_id=user.id, role=user.role)
     rate_limit.reset(ip)
     return {
         "access_token": token,

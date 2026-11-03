@@ -6,7 +6,8 @@ import pytest
 
 from app import models
 from app.db.session import SessionLocal
-from conftest import PASSWORD, add_call, add_device, bearer
+from app.core.security import verify_password
+from conftest import PASSWORD, add_call, add_device, bearer, legacy_agent_token
 
 AGENT_KEYS = {"id", "name", "email", "role", "is_active", "call_count", "connect_code"}
 CODE_RE = re.compile(r"^DIAL-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}$")
@@ -17,6 +18,11 @@ NOT_FOUND = {"detail": "Agent not found"}
 
 def login(api, email, password):
     return api.post("/auth/login", data={"username": email, "password": password})
+
+
+def password_is(user_id, password):
+    stored = user_row(user_id).password_hash
+    return stored is not None and verify_password(password, stored)
 
 
 def user_row(user_id):
@@ -47,11 +53,15 @@ def test_create_agent_without_password(api, admin):
     assert api.post("/devices/connect", json={"connect_code": body["connect_code"]}).status_code == 200
 
 
-def test_create_agent_with_password_can_log_in(api, admin):
+def test_create_agent_with_password_stores_it_but_cannot_log_in(api, admin):
     res = api.post("/admin/agents", headers=admin.headers,
                    json={"name": "Binu", "email": "binu@example.com", "password": "12345678"})
     assert res.status_code == 200
-    assert login(api, "binu@example.com", "12345678").status_code == 200
+    assert password_is(res.json()["id"], "12345678")
+    # Agents never log in with a password: connect code only.
+    res = login(api, "binu@example.com", "12345678")
+    assert res.status_code == 401
+    assert res.json() == {"detail": "Incorrect email or password"}
 
 
 def test_create_agent_empty_password_means_none(api, admin):
@@ -134,8 +144,8 @@ def test_update_agent(api, admin, new_agent):
         "id": a.id, "name": "Asha K", "email": "asha.k@example.com", "role": "agent",
         "is_active": True, "call_count": 2, "connect_code": a.connect_code,
     }
-    assert login(api, "asha.k@example.com", "new-pass-1").status_code == 200
-    assert login(api, "asha.k@example.com", PASSWORD).status_code == 401
+    assert password_is(a.id, "new-pass-1")
+    assert not password_is(a.id, PASSWORD)
 
 
 def test_update_blank_or_missing_password_keeps_it(api, admin, make_user):
@@ -144,7 +154,7 @@ def test_update_blank_or_missing_password_keeps_it(api, admin, make_user):
         res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
                       json={"name": "N", "email": a.email, **extra})
         assert res.status_code == 200
-        assert login(api, a.email, PASSWORD).status_code == 200
+        assert password_is(a.id, PASSWORD)
 
 
 def test_update_missing_is_active_keeps_status(api, admin, make_user):
@@ -155,7 +165,7 @@ def test_update_missing_is_active_keeps_status(api, admin, make_user):
 
 def test_update_disable_revokes_and_enable_restores(api, admin, new_agent):
     a = new_agent()
-    pw_token = login(api, a.email, PASSWORD).json()["access_token"]
+    pw_token = legacy_agent_token(a.id)  # issued by the old agent password login
 
     res = api.put(f"/admin/agents/{a.id}", headers=admin.headers,
                   json={"name": a.name, "email": a.email, "is_active": False})
@@ -164,7 +174,6 @@ def test_update_disable_revokes_and_enable_restores(api, admin, new_agent):
         r = api.get("/recordings/pending", headers=h)
         assert r.status_code == 401
         assert r.json() == {"detail": "Invalid or expired token"}
-    assert login(api, a.email, PASSWORD).json() == {"detail": "Account disabled"}
     assert api.post("/devices/connect", json={"connect_code": a.connect_code}).status_code == 401
 
     api.put(f"/admin/agents/{a.id}", headers=admin.headers,

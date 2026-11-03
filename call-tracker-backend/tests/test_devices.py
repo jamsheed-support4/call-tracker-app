@@ -8,7 +8,7 @@ from jose import jwt
 from app import models
 from app.core.security import ALGORITHM, SECRET_KEY
 from app.db.session import SessionLocal
-from conftest import PASSWORD, bearer, set_active
+from conftest import PASSWORD, bearer, legacy_agent_token, set_active
 
 CODE_RE = re.compile(r"^DIAL-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}(-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}){2}$")
 INVALID = {"detail": "Invalid or inactive connect code"}
@@ -174,14 +174,23 @@ def test_token_for_other_device_id_is_rejected(api, make_user):
     assert res.json() == STALE_DEVICE
 
 
-def test_password_login_token_survives_new_pairing(api, make_user):
-    # SUSPECTED GAP (pinned): password-login tokens carry no device claims, so
-    # pairing a new phone by connect code does not cut off a password-logged-in phone.
+def test_agents_get_tokens_only_by_connect_code(api, make_user):
     a = make_user(role="agent")
-    pw_token = api.post("/auth/login", data={"username": a.email, "password": PASSWORD}).json()["access_token"]
+    res = api.post("/auth/login", data={"username": a.email, "password": PASSWORD})
+    assert res.status_code == 401
+    assert "access_token" not in res.json()
+
+
+def test_legacy_password_token_survives_new_pairing(api, make_user):
+    # KNOWN LIMITATION (pinned): tokens issued by agent password login before it
+    # was removed carry no device claims, so pairing a new phone doesn't cut them
+    # off. Disabling the agent still does.
+    a = make_user(role="agent")
+    old = bearer(legacy_agent_token(a.id))
     connect(api, a.connect_code)
-    connect(api, a.connect_code)
-    assert api.get("/recordings/pending", headers=bearer(pw_token)).status_code == 200
+    assert api.get("/recordings/pending", headers=old).status_code == 200
+    set_active(a.id, False)
+    assert api.get("/recordings/pending", headers=old).status_code == 401
 
 
 def test_disabled_agent_device_token_rejected_as_invalid(api, new_agent):
@@ -196,7 +205,7 @@ def test_disabled_agent_device_token_rejected_as_invalid(api, new_agent):
 
 def test_register_creates_device_then_reuses_it(api, make_user):
     a = make_user(role="agent")
-    token = api.post("/auth/login", data={"username": a.email, "password": PASSWORD}).json()["access_token"]
+    token = legacy_agent_token(a.id)
     h = bearer(token)
 
     res = api.post("/devices/register", headers=h, json={"brand": "samsung", "model": "A15"})
@@ -245,7 +254,7 @@ def test_heartbeat_updates_device(api, agent):
 
 def test_heartbeat_without_device(api, make_user):
     a = make_user(role="agent")
-    token = api.post("/auth/login", data={"username": a.email, "password": PASSWORD}).json()["access_token"]
+    token = legacy_agent_token(a.id)
     res = api.post("/sync/heartbeat", headers=bearer(token))
     assert res.status_code == 200
     assert res.json() == {"status": "no_device", "synced_at": None}
