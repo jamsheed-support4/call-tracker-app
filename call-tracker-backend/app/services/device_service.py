@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
@@ -25,6 +26,9 @@ INVALID_CONNECT_CODE = "Invalid or inactive connect code"
 # app can tell "re-pair me" from "bad token".
 DEVICE_NOT_ACTIVE = "This device is no longer the active device for this account"
 
+# The DB's one-device-per-user rule (see alembic 0002_unique_device_per_user).
+DEVICE_UNIQUE_CONSTRAINT = "uq_devices_user_id"
+
 
 @dataclass
 class Pairing:
@@ -32,6 +36,36 @@ class Pairing:
     agent: models.User
     device: models.Device
     access_token: str
+
+
+def _device_of(db: Session, user: models.User) -> Optional[models.Device]:
+    return db.query(models.Device).filter(models.Device.user_id == user.id).first()
+
+
+def _insert_device(db: Session, user: models.User, new_session: bool, **fields) -> Optional[models.Device]:
+    """Create the user's device row and make it current. Commits.
+
+    Returns None if another request inserted the user's device first (the
+    insert hit uq_devices_user_id); the session is rolled back in that case.
+    """
+    new_device = models.Device(
+        user_id=user.id,
+        session_token=secrets.token_urlsafe(16) if new_session else None,
+        **fields,
+    )
+    db.add(new_device)
+    try:
+        db.flush()
+        user.current_device_id = new_device.id
+        db.commit()
+    except IntegrityError as e:
+        db.rollback()
+        diag = getattr(e.orig, "diag", None)
+        if getattr(diag, "constraint_name", None) == DEVICE_UNIQUE_CONSTRAINT:
+            return None
+        raise
+    db.refresh(new_device)
+    return new_device
 
 
 def upsert_device(
@@ -50,33 +84,31 @@ def upsert_device(
     new_session=True (a fresh pairing) the row also gets a brand-new session
     token, which is what invalidates any token bound to the previous pairing.
     A value left empty keeps what the existing row already has. Commits.
-    """
-    existing = db.query(models.Device).filter(models.Device.user_id == user.id).first()
-    if existing:
-        existing.brand = brand or existing.brand
-        existing.model = model or existing.model
-        existing.android_version = android_version or existing.android_version
-        existing.tracked_sim_id = tracked_sim_id or existing.tracked_sim_id
-        if new_session:
-            existing.session_token = secrets.token_urlsafe(16)
-        user.current_device_id = existing.id
-        db.commit()
-        return existing
 
-    new_device = models.Device(
-        user_id=user.id,
-        brand=brand,
-        model=model,
-        android_version=android_version,
-        tracked_sim_id=tracked_sim_id,
-        session_token=secrets.token_urlsafe(16) if new_session else None,
-    )
-    db.add(new_device)
-    db.flush()
-    user.current_device_id = new_device.id
+    Two requests for a user with no device can both try to create one; the
+    database lets only the first through, and the other then reuses that row.
+    """
+    existing = _device_of(db, user)
+    if existing is None:
+        created = _insert_device(
+            db, user, new_session,
+            brand=brand, model=model,
+            android_version=android_version, tracked_sim_id=tracked_sim_id,
+        )
+        if created is not None:
+            return created
+        # Lost the race: the other request's row is committed, so it is visible now.
+        existing = _device_of(db, user)
+
+    existing.brand = brand or existing.brand
+    existing.model = model or existing.model
+    existing.android_version = android_version or existing.android_version
+    existing.tracked_sim_id = tracked_sim_id or existing.tracked_sim_id
+    if new_session:
+        existing.session_token = secrets.token_urlsafe(16)
+    user.current_device_id = existing.id
     db.commit()
-    db.refresh(new_device)
-    return new_device
+    return existing
 
 
 def register_device(

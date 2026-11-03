@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 
 from app import models
 from app.db.session import SessionLocal
-from conftest import add_device
 
 STARTED = datetime(2026, 2, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -151,12 +150,6 @@ def test_malformed_device_id_is_422(api, agent):
         res = batch(api, agent, [call("u1")], device_id=device_id or " ")
         assert res.status_code == 422
         assert res.json() == {"detail": "device_id must be a valid UUID"}
-
-
-def test_extra_device_rows_still_work(api, agent):
-    other_device = add_device(agent.id)
-    res = batch(api, agent, [call("e1")], device_id=other_device)
-    assert res.status_code == 200
 
 
 def test_batch_with_future_and_old_dates(api, agent):

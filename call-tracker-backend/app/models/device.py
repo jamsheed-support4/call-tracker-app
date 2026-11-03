@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, ForeignKey
+from sqlalchemy import Column, String, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -27,3 +27,8 @@ class Device(Base):
 
     user = relationship("User", back_populates="devices")
     calls = relationship("Call", back_populates="device")
+
+    __table_args__ = (
+        # One device per user (see device_service.upsert_device).
+        UniqueConstraint("user_id", name="uq_devices_user_id"),
+    )

@@ -1,11 +1,13 @@
 """Unit tests for app.services.device_service, called directly with a DB session
 (no HTTP). The API behaviour is pinned separately in test_devices.py."""
 import ast
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from jose import jwt
+from sqlalchemy.exc import IntegrityError
 
 from app import models
 from app.core.security import ALGORITHM, SECRET_KEY
@@ -13,7 +15,7 @@ from app.db.session import SessionLocal
 from app.services import device_service
 from app.services.device_service import DEVICE_NOT_ACTIVE, INVALID_CONNECT_CODE
 from app.services.errors import Unauthorized
-from conftest import set_active
+from conftest import add_device, set_active
 
 PHONE = dict(brand="samsung", model="SM-A15", android_version="14", tracked_sim_id="sim-1")
 
@@ -198,6 +200,65 @@ def test_upsert_new_session_on_existing_device(db, make_user):
     d = device_service.upsert_device(db, user, new_session=True)
     s2 = fresh(models.Device, d.id).session_token
     assert s1 and s2 and s1 != s2
+
+
+# ---------- one device per user: the DB constraint and the insert race ----------
+
+def test_db_refuses_second_device_row(make_user):
+    a = make_user(role="agent")
+    add_device(a.id)
+    with pytest.raises(IntegrityError, match="uq_devices_user_id"):
+        add_device(a.id)
+
+
+@pytest.fixture
+def lose_insert_race(monkeypatch):
+    """Simulate a concurrent request: upsert_device's first lookup finds no
+    device, but before it inserts, another request has committed one."""
+    real = device_service._device_of
+    state = {"winner": None, "lookups": 0}
+
+    def racing(db, user):
+        state["lookups"] += 1
+        if state["lookups"] == 1:
+            state["winner"] = add_device(user.id, brand="winner", model="W1")
+            return None
+        return real(db, user)
+
+    monkeypatch.setattr(device_service, "_device_of", racing)
+    return state
+
+
+def test_upsert_race_reuses_existing_row(db, make_user, lose_insert_race):
+    a = make_user(role="agent")
+    user = db.get(models.User, a.id)
+
+    d = device_service.upsert_device(db, user, model="M2", android_version="14")
+
+    assert lose_insert_race["lookups"] == 2  # the insert failed and it looked again
+    assert d.id == lose_insert_race["winner"]
+    assert [x.id for x in devices_of(a.id)] == [d.id]
+    row = fresh(models.Device, d.id)
+    assert (row.brand, row.model, row.android_version) == ("winner", "M2", "14")
+    assert fresh(models.User, a.id).current_device_id == d.id
+
+
+def test_connect_race_gets_token_for_existing_row(db, make_user, lose_insert_race):
+    a = make_user(role="agent")
+    p = device_service.connect_device(db, a.connect_code)
+
+    c = claims(p.access_token)
+    assert c["did"] == lose_insert_race["winner"]
+    assert c["dsn"] == fresh(models.Device, c["did"]).session_token  # session rotated onto it
+    user = db.get(models.User, a.id)
+    db.refresh(user)
+    device_service.check_device_binding(db, user, c["did"], c["dsn"])  # no raise
+
+
+def test_upsert_other_integrity_errors_still_raise(db):
+    ghost = models.User(id=str(uuid.uuid4()), name="Ghost", email="g@x.test", role="agent")
+    with pytest.raises(IntegrityError, match="devices_user_id_fkey"):
+        device_service.upsert_device(db, ghost)  # user row doesn't exist: FK, not uniqueness
 
 
 # ---------- heartbeat ----------

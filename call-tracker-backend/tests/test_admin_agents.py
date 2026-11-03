@@ -355,9 +355,8 @@ def test_delete_not_found(api, admin):
     assert api.delete("/admin/agents/nope", headers=admin.headers).status_code == 422
 
 
-def test_delete_agent_with_extra_device_rows(api, admin, make_user):
+def test_delete_agent_with_device_row(api, admin, make_user):
     a = make_user(role="agent")
-    add_device(a.id)
     add_device(a.id)
     assert api.delete(f"/admin/agents/{a.id}", headers=admin.headers).status_code == 200
 

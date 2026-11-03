@@ -241,9 +241,8 @@ def test_regenerate_unknown_agent(db):
 
 # ---------- delete_agent ----------
 
-def test_delete_agent_without_calls_removes_devices(db, make_user):
+def test_delete_agent_without_calls_removes_device(db, make_user):
     a = make_user()
-    add_device(a.id)
     add_device(a.id)
     agent_service.delete_agent(db, uuid.UUID(a.id))
     assert fresh(a.id) is None
