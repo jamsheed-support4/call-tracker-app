@@ -1,0 +1,40 @@
+# Local development: backend + Postgres
+# Usage:  docker compose up --build
+#
+# Deliberately does NOT load .env — that file holds production credentials
+# (prod DATABASE_URL, Supabase S3 keys, SECRET_KEY). Put local-only overrides
+# (e.g. a dev storage bucket) in .env.docker, which is optional and gitignored.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dialync
+      POSTGRES_PASSWORD: dialync
+      POSTGRES_DB: dialync
+    ports:
+      - "5433:5432"   # host 5433: a local Postgres service usually owns 5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dialync"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    env_file:
+      - path: .env.docker
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg2://dialync:dialync@db:5432/dialync
+      SECRET_KEY: local-dev-secret-not-for-production
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./recordings:/app/recordings   # local only; recordings really go to S3 storage
+
+volumes:
+  pgdata:
