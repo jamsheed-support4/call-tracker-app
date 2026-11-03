@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,15 @@ def receive_calls(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
+    # Calls may only be filed under one of the caller's own devices.
+    device_owner = (
+        db.query(models.Device.user_id)
+        .filter(models.Device.id == batch.device_id)
+        .scalar()
+    )
+    if device_owner is not None and device_owner != user.id:
+        raise HTTPException(status_code=403, detail="This device belongs to another user")
+
     if not batch.calls:
         return {"received": 0, "need_recording": []}
 

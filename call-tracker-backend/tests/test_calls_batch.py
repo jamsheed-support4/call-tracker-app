@@ -127,14 +127,15 @@ def test_missing_fields_is_422(api, agent):
                     json={"device_id": agent.device_id, "user_id": agent.id, "calls": [bad]}).status_code == 422
 
 
-def test_device_id_of_another_agent_is_accepted(api, new_agent):
-    # SUSPECTED BUG (pinned): device_id is taken from the body and not checked
-    # against the caller, so calls can be filed under someone else's phone.
+def test_device_id_of_another_agent_is_403(api, new_agent):
     a, b = new_agent(), new_agent()
-    res = batch(api, a, [call("cross")], device_id=b.device_id)
-    assert res.status_code == 200
+    batch(api, b, [call("cross")])  # b's own call with the same client id
+    for calls in ([call("cross")], []):
+        res = batch(api, a, calls, device_id=b.device_id)
+        assert res.status_code == 403
+        assert res.json() == {"detail": "This device belongs to another user"}
     [row] = stored(client_call_id="cross")
-    assert (row.user_id, row.device_id) == (a.id, b.device_id)
+    assert row.user_id == b.id  # untouched
 
 
 def test_unknown_device_id_is_500(api_no_raise, new_agent, make_user):
