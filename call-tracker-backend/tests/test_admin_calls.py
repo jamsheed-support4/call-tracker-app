@@ -138,10 +138,11 @@ def test_pagination_bounds_are_422(api, admin, params):
     assert api.get("/admin/calls", headers=admin.headers, params=params).status_code == 422
 
 
-def test_malformed_user_id_filter_is_500(api_no_raise, admin):
-    # SUSPECTED BUG (pinned): user_id is a plain str compared to a UUID column.
-    res = api_no_raise.get("/admin/calls", headers=admin.headers, params={"user_id": "nope"})
-    assert res.status_code == 500
+@pytest.mark.parametrize("path", ["/admin/calls", "/admin/calls/export"])
+def test_malformed_user_id_filter_is_422(api, admin, sample_calls, path):
+    res = api.get(path, headers=admin.headers, params={"user_id": "nope"})
+    assert res.status_code == 422
+    assert res.json() == {"detail": "user_id must be a valid UUID"}
 
 
 # ---------- CSV export ----------

@@ -119,10 +119,12 @@ def test_upload_missing_parts_is_422(api, agent):
     assert res.status_code == 422
 
 
-def test_upload_malformed_device_id_is_500(api_no_raise, agent):
-    # SUSPECTED BUG (pinned): a non-UUID device_id is an unhandled DB error.
-    res = upload(api_no_raise, agent, "c-1", device_id="not-a-uuid")
-    assert res.status_code == 500
+def test_upload_malformed_device_id_is_422(api, agent, fake_storage):
+    add_call(agent, client_call_id="c-1")
+    res = upload(api, agent, "c-1", device_id="not-a-uuid")
+    assert res.status_code == 422
+    assert res.json() == {"detail": "device_id must be a valid UUID"}
+    assert fake_storage.files == {}
 
 
 def test_cannot_upload_to_another_agents_call(api, admin, new_agent, fake_storage):
@@ -228,6 +230,7 @@ def test_playback_file_missing_from_storage(api, admin, agent):
     assert res.json() == {"detail": "File missing"}
 
 
-def test_playback_malformed_call_id_is_500(api_no_raise, admin):
-    # SUSPECTED BUG (pinned): call_id is a plain str, so a non-UUID hits the DB and 500s.
-    assert api_no_raise.get("/admin/calls/not-a-uuid/recording", headers=admin.headers).status_code == 500
+def test_playback_malformed_call_id_is_422(api, admin):
+    res = api.get("/admin/calls/not-a-uuid/recording", headers=admin.headers)
+    assert res.status_code == 422
+    assert res.json() == {"detail": "call_id must be a valid UUID"}

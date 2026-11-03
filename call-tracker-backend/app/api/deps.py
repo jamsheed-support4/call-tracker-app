@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import jwt, JWTError
@@ -8,6 +10,15 @@ from app.core.security import (
     ALGORITHM, CLAIM_DEVICE_ID, CLAIM_DEVICE_SESSION, SECRET_KEY,
 )
 from app.db.session import SessionLocal
+
+
+def require_uuid(value: str, name: str) -> str:
+    """Reject a malformed id with a 422 before it reaches the database (where it
+    would be an unhandled error, i.e. a 500). Returns the canonical form."""
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail=f"{name} must be a valid UUID")
 
 
 # FastAPI calls this to hand each request a database session, then close it.

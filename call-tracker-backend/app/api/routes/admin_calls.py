@@ -9,7 +9,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app import models
-from app.api.deps import get_db, require_admin
+from app.api.deps import get_db, require_admin, require_uuid
 from app.core.constants import IST
 from app.db.session import SessionLocal
 from app.schemas.calls import CallOut, CallPage
@@ -30,7 +30,7 @@ def filter_calls(
     end_date: Optional[datetime] = None,
 ):
     if user_id:
-        q = q.filter(models.Call.user_id == user_id)
+        q = q.filter(models.Call.user_id == require_uuid(user_id, "user_id"))
     if direction:
         q = q.filter(models.Call.direction == direction)
     if search and search.strip():

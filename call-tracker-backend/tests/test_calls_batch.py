@@ -138,14 +138,19 @@ def test_device_id_of_another_agent_is_403(api, new_agent):
     assert row.user_id == b.id  # untouched
 
 
-def test_unknown_device_id_is_500(api_no_raise, new_agent, make_user):
-    # SUSPECTED BUG (pinned): an unknown or malformed device_id is an unhandled
-    # DB error (500), not a 4xx.
-    a = new_agent()
-    for device_id in ("00000000-0000-0000-0000-000000000000", "not-a-uuid"):
-        res = api_no_raise.post("/calls/batch", headers=a.headers, json={
-            "device_id": device_id, "user_id": a.id, "calls": [call("u1")]})
-        assert res.status_code == 500
+def test_unknown_device_id_is_404(api, agent):
+    for calls in ([call("u1")], []):
+        res = batch(api, agent, calls, device_id="00000000-0000-0000-0000-000000000000")
+        assert res.status_code == 404
+        assert res.json() == {"detail": "Device not found"}
+    assert stored(user_id=agent.id) == []
+
+
+def test_malformed_device_id_is_422(api, agent):
+    for device_id in ("not-a-uuid", "", "1234"):
+        res = batch(api, agent, [call("u1")], device_id=device_id or " ")
+        assert res.status_code == 422
+        assert res.json() == {"detail": "device_id must be a valid UUID"}
 
 
 def test_extra_device_rows_still_work(api, agent):

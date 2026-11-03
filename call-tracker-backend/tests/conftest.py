@@ -140,13 +140,6 @@ def api(clean_db):
     return TestClient(app_main.app)
 
 
-@pytest.fixture
-def api_no_raise(clean_db):
-    """Client that returns unhandled errors as HTTP 500 instead of raising."""
-    app_main.app.dependency_overrides.clear()
-    return TestClient(app_main.app, raise_server_exceptions=False)
-
-
 @pytest.fixture(scope="session")
 def password_hash():
     return hash_password(PASSWORD)  # bcrypt is slow: hash once per run

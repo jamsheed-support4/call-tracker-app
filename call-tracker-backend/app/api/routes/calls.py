@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app import models
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_db, require_uuid
 from app.core.constants import IST, is_no_recording_direction
 from app.schemas.calls import BatchIn
 
@@ -21,12 +21,15 @@ def receive_calls(
     user: models.User = Depends(get_current_user),
 ):
     # Calls may only be filed under one of the caller's own devices.
+    require_uuid(batch.device_id, "device_id")
     device_owner = (
         db.query(models.Device.user_id)
         .filter(models.Device.id == batch.device_id)
         .scalar()
     )
-    if device_owner is not None and device_owner != user.id:
+    if device_owner is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if device_owner != user.id:
         raise HTTPException(status_code=403, detail="This device belongs to another user")
 
     if not batch.calls:

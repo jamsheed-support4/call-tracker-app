@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import models
-from app.api.deps import get_db, require_admin
+from app.api.deps import get_db, require_admin, require_uuid
 from app.core.constants import IST, is_missed_sql
 from app.schemas.stats import DailyCount, StatsSummary, TopCaller
 from app.services import missed_callbacks
@@ -126,7 +126,7 @@ def missed_callbacks_report(
         Call.started_at <= max(to + window, now),
     )
     if agent_id:
-        q = q.filter(Call.user_id == agent_id)
+        q = q.filter(Call.user_id == require_uuid(agent_id, "agent_id"))
     # Times go out in India time, like the calls list. Converting the instant's
     # zone changes no comparison the case logic makes.
     rows = [

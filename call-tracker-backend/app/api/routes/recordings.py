@@ -7,7 +7,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app import models
-from app.api.deps import get_current_user, get_db, require_admin
+from app.api.deps import get_current_user, get_db, require_admin, require_uuid
 from app.core.constants import NO_RECORDING_DIRECTIONS
 from app.schemas.recordings import PendingRecordingOut
 from app.services import audio_convert
@@ -24,6 +24,7 @@ def upload_recording(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
+    device_id = require_uuid(device_id, "device_id")
     # Find the call this recording belongs to.
     call = (
         db.query(models.Call)
@@ -118,6 +119,7 @@ def get_recording(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
+    call_id = require_uuid(call_id, "call_id")
     rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="No recording")

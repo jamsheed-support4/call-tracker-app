@@ -209,11 +209,16 @@ def test_missed_callbacks_naive_dates_are_ist(api, admin, agent):
     assert r["summary"]["missed_cases"] == 0
 
 
-def test_missed_callbacks_malformed_agent_id_is_500(api_no_raise, admin):
-    # SUSPECTED BUG (pinned): agent_id is a plain str compared to a UUID column.
-    res = api_no_raise.get("/admin/stats/missed-callbacks", headers=admin.headers,
-                           params={"agent_id": "nope"})
-    assert res.status_code == 500
+def test_missed_callbacks_malformed_agent_id_is_422(api, admin):
+    res = api.get("/admin/stats/missed-callbacks", headers=admin.headers, params={"agent_id": "nope"})
+    assert res.status_code == 422
+    assert res.json() == {"detail": "agent_id must be a valid UUID"}
+
+
+def test_missed_callbacks_unknown_agent_id_is_empty(api, admin):
+    import uuid
+    r = get(api, admin, "/admin/stats/missed-callbacks", agent_id=str(uuid.uuid4()))
+    assert (r["summary"]["missed_cases"], r["cases"]) == (0, [])
 
 
 # ---------- /admin/health ----------
