@@ -12,6 +12,8 @@ export default function RecordingCell({ call }: { call: Call }) {
   if (call.recording_status === "not_needed" || (isNoRecordingCall(call) && call.recording_status !== "uploaded"))
     return <span className="text-body text-muted">—</span>;
   if (call.recording_status === "not_found") return <Badge tone="danger">Not found</Badge>;
+  // Over the server's upload size limit; the phone no longer retries it.
+  if (call.recording_status === "too_large") return <Badge tone="danger">Too large</Badge>;
   if (call.recording_status !== "uploaded") return <Badge tone="warning">Pending</Badge>;
   return <RecordingPlayer call={call} />;
 }
