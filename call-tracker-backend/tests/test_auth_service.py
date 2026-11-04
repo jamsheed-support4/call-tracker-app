@@ -10,6 +10,7 @@ import pytest
 from jose import jwt
 
 from app import models
+from app.core import security
 from app.core.security import ALGORITHM, SECRET_KEY, TOKEN_EXPIRE_HOURS, verify_password
 from app.db.session import SessionLocal
 from app.services import auth_service
@@ -117,6 +118,50 @@ def test_user_without_password_cannot_log_in(db, make_user):
     with pytest.raises(Unauthorized) as e:
         auth_service.login(db, a.email, "")
     assert e.value.message == INVALID_CREDENTIALS
+
+
+# ---------- login: every failure costs one bcrypt check ----------
+
+@pytest.fixture
+def bcrypt_checks(monkeypatch):
+    """Records the hash of every bcrypt verification, still running it for real."""
+    seen = []
+    real_verify = security.pwd_context.verify
+
+    def spy(secret, hashed, *args, **kwargs):
+        seen.append(hashed)
+        return real_verify(secret, hashed, *args, **kwargs)
+
+    monkeypatch.setattr(security.pwd_context, "verify", spy)
+    return seen
+
+
+@pytest.mark.parametrize("case", ["unknown", "agent", "no_password"])
+def test_failure_without_a_real_hash_checks_the_dummy_hash(db, make_user, bcrypt_checks, case):
+    email = {
+        "unknown": lambda: "nobody@x.test",
+        "agent": lambda: make_user(role="agent").email,
+        "no_password": lambda: make_user(role="admin", with_password=False).email,
+    }[case]()
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, email, PASSWORD)
+    assert e.value.message == INVALID_CREDENTIALS
+    assert bcrypt_checks == [security.DUMMY_PASSWORD_HASH]
+
+
+@pytest.mark.parametrize("is_active, password", [(True, "wrong-password"), (False, PASSWORD)])
+def test_failure_with_a_real_hash_checks_only_that_hash(db, make_user, bcrypt_checks, is_active, password):
+    a = make_user(role="admin", is_active=is_active)
+    with pytest.raises(Unauthorized):
+        auth_service.login(db, a.email, password)
+    assert bcrypt_checks == [stored_hash(a.id)]
+
+
+def test_dummy_hash_costs_the_same_as_real_hashes():
+    # Same scheme and cost as a freshly made hash, so the check takes as long.
+    real = security.hash_password("anything")
+    assert security.DUMMY_PASSWORD_HASH[:7] == real[:7] == "$2b$12$"
+    assert not security.verify_password(PASSWORD, security.DUMMY_PASSWORD_HASH)
 
 
 # ---------- change_password ----------

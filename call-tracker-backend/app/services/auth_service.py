@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.core.constants import MIN_PASSWORD_LENGTH
-from app.core.security import TOKEN_EXPIRE_HOURS, create_token, hash_password, verify_password
+from app.core.security import (
+    TOKEN_EXPIRE_HOURS, create_token, dummy_verify_password, hash_password, verify_password,
+)
 from app.services.errors import Unauthorized, ValidationFailed
 from app.services.user_email import normalize_email
 
@@ -51,20 +53,20 @@ def login(db: Session, email: str, password: str) -> Login:
     code (POST /devices/connect), which issues a device-bound token; a password
     token would not be device-bound and would escape "newest device wins".
     An agent, a disabled account, a missing password or a wrong one all fail
-    the same way.
+    the same way, and every failure runs one bcrypt check, so they also take
+    about the same time.
     """
     user = (
         db.query(models.User)
         .filter(func.lower(models.User.email) == normalize_email(email))
         .first()
     )
-    if (
-        not user
-        or user.role == "agent"
-        or not user.password_hash
-        or not verify_password(password, user.password_hash)
-        or not user.is_active
-    ):
+    if not user or user.role == "agent" or not user.password_hash:
+        # No real hash to check: check a dummy one so this is as slow as a
+        # wrong password and doesn't reveal that the account is missing.
+        dummy_verify_password(password)
+        raise Unauthorized(INVALID_CREDENTIALS)
+    if not verify_password(password, user.password_hash) or not user.is_active:
         raise Unauthorized(INVALID_CREDENTIALS)
     token = create_token(user_id=user.id, role=user.role, expires_in=ADMIN_TOKEN_EXPIRES)
     return Login(user=user, access_token=token)

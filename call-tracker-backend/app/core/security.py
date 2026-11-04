@@ -16,6 +16,15 @@ def hash_password(plain: str) -> str:
 def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
+# A bcrypt hash of a random throwaway string nobody knows, at the same cost (12)
+# as real hashes. Checking against it costs as much as a real check, so a login
+# for an unknown email takes about as long as one for a real account.
+DUMMY_PASSWORD_HASH = "$2b$12$D5mmS5VBz4NxiXVLm0S4LOJU6HFSzK9vzNbajIs6FPxGy0NHQvFWS"
+
+def dummy_verify_password(plain: str) -> None:
+    """Spend the time of a real password check, with no usable result."""
+    pwd_context.verify(plain, DUMMY_PASSWORD_HASH)
+
 
 # --- tokens (JWT) ---
 # The signing secret comes from the environment only (Render env var in production,
