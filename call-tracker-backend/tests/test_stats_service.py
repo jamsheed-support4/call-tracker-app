@@ -287,3 +287,17 @@ def test_missed_callbacks_from_after_to(db):
         stats_service.missed_callback_report(
             db, from_=datetime(2026, 2, 2), to=datetime(2026, 2, 1), now=NOW)
     assert e.value.message == FROM_AFTER_TO == "'from' must be before 'to'"
+
+
+def test_missed_callbacks_from_in_future(db):
+    from app.services.stats_service import FROM_IN_FUTURE
+    with pytest.raises(ValidationFailed) as e:
+        stats_service.missed_callback_report(db, from_=NOW + timedelta(minutes=1), now=NOW)
+    assert e.value.message == FROM_IN_FUTURE == "'from' cannot be in the future"
+    # Wins over "after to", and a naive from is India time.
+    with pytest.raises(ValidationFailed) as e:
+        stats_service.missed_callback_report(
+            db, from_=datetime(2026, 3, 15, 12, 1), to=datetime(2026, 3, 1), now=NOW)
+    assert e.value.message == FROM_IN_FUTURE
+    # from == now is fine.
+    assert stats_service.missed_callback_report(db, from_=NOW, now=NOW)["cases"] == []

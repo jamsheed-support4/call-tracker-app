@@ -196,6 +196,13 @@ def test_missed_callbacks_from_after_to_is_400(api, admin):
     assert res.json() == {"detail": "'from' must be before 'to'"}
 
 
+def test_missed_callbacks_from_in_future_is_400(api, admin):
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    res = api.get("/admin/stats/missed-callbacks", headers=admin.headers, params={"from": future})
+    assert res.status_code == 400
+    assert res.json() == {"detail": "'from' cannot be in the future"}
+
+
 def test_missed_callbacks_naive_dates_are_ist(api, admin, agent):
     miss = at(3, 10)
     add_call(agent, "missed", miss, 0, "9000000001")

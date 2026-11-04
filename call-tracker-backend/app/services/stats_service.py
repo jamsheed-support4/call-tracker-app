@@ -31,6 +31,7 @@ TREND_DAYS = 14
 MISSED_CALLBACK_DEFAULT_DAYS = 30
 MISSED_CALLBACK_CASE_LIMIT = 200  # newest cases returned with their timelines
 FROM_AFTER_TO = "'from' must be before 'to'"
+FROM_IN_FUTURE = "'from' cannot be in the future"
 
 
 # ---------- IST days ----------
@@ -219,8 +220,10 @@ def missed_callback_report(
     call; default: the 30 days up to now. Calls up to 24h either side are also
     read so cases at the edges group and resolve correctly.
 
-    Raises ValidationFailed if from is after to."""
+    Raises ValidationFailed if from is in the future, or after to."""
     now = now or datetime.now(timezone.utc)
+    if from_ is not None and as_ist(from_) > now:
+        raise ValidationFailed(FROM_IN_FUTURE)
     to = as_ist(to) if to is not None else now
     from_ = as_ist(from_) if from_ is not None else to - timedelta(days=MISSED_CALLBACK_DEFAULT_DAYS)
     if from_ > to:
