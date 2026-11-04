@@ -1,0 +1,177 @@
+"""Unit tests for app.services.auth_service, called directly with a DB session
+(no HTTP). The API behaviour is pinned separately in test_auth.py and
+test_admin_agents.py (change-password)."""
+import ast
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+from jose import jwt
+
+from app import models
+from app.core.security import ALGORITHM, SECRET_KEY, TOKEN_EXPIRE_HOURS, verify_password
+from app.db.session import SessionLocal
+from app.services import auth_service
+from app.services.auth_service import (
+    INVALID_CREDENTIALS, INVALID_TOKEN, NEW_PASSWORD_SAME, NEW_PASSWORD_TOO_SHORT,
+    WRONG_CURRENT_PASSWORD,
+)
+from app.services.errors import Unauthorized, ValidationFailed
+from conftest import PASSWORD, set_active
+
+
+@pytest.fixture
+def db(clean_db):
+    session = SessionLocal()
+    yield session
+    session.close()
+
+
+def stored_hash(user_id):
+    """The password hash as a new session sees it, i.e. what was committed."""
+    s = SessionLocal()
+    try:
+        return s.get(models.User, user_id).password_hash
+    finally:
+        s.close()
+
+
+def claims(token):
+    return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+
+
+# ---------- module rules ----------
+
+def test_service_does_not_import_fastapi():
+    tree = ast.parse(Path(auth_service.__file__).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert "fastapi" not in imported and "starlette" not in imported
+
+
+# ---------- login ----------
+
+def test_admin_login_success(db, make_user):
+    a = make_user(role="admin", email="boss@x.test")
+    result = auth_service.login(db, "boss@x.test", PASSWORD)
+    assert result.user.id == a.id
+    c = claims(result.access_token)
+    assert c["sub"] == a.id
+    assert c["role"] == "admin"
+    assert "did" not in c and "dsn" not in c
+
+
+def test_admin_token_expires_after_12_hours(db, make_user):
+    make_user(role="admin", email="boss@x.test")
+    exp = claims(auth_service.login(db, "boss@x.test", PASSWORD).access_token)["exp"]
+    assert abs(exp - (time.time() + TOKEN_EXPIRE_HOURS * 3600)) < 60
+
+
+def test_login_email_is_case_insensitive(db, make_user):
+    a = make_user(role="admin", email="boss@x.test")
+    assert auth_service.login(db, "BOSS@X.Test", PASSWORD).user.id == a.id
+
+
+def test_agent_is_blocked_even_with_right_password(db, make_user):
+    a = make_user(role="agent")
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, a.email, PASSWORD)
+    assert e.value.message == INVALID_CREDENTIALS == "Incorrect email or password"
+
+
+def test_disabled_admin_gets_the_generic_error(db, make_user):
+    a = make_user(role="admin", is_active=False)
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, a.email, PASSWORD)
+    assert e.value.message == INVALID_CREDENTIALS
+
+
+def test_wrong_password(db, make_user):
+    a = make_user(role="admin")
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, a.email, "wrong-password")
+    assert e.value.message == INVALID_CREDENTIALS
+
+
+def test_unknown_email(db, make_user):
+    make_user(role="admin")
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, "nobody@x.test", PASSWORD)
+    assert e.value.message == INVALID_CREDENTIALS
+
+
+def test_user_without_password_cannot_log_in(db, make_user):
+    a = make_user(role="admin", with_password=False)
+    with pytest.raises(Unauthorized) as e:
+        auth_service.login(db, a.email, "")
+    assert e.value.message == INVALID_CREDENTIALS
+
+
+# ---------- change_password ----------
+
+def admin_row(db, make_user):
+    a = make_user(role="admin")
+    return db.get(models.User, a.id)
+
+
+def test_change_password_success(db, make_user):
+    user = admin_row(db, make_user)
+    auth_service.change_password(db, user, PASSWORD, "brand-new-pass")
+    stored = stored_hash(user.id)
+    assert verify_password("brand-new-pass", stored)
+    assert not verify_password(PASSWORD, stored)
+
+
+def test_change_password_exactly_min_length(db, make_user):
+    user = admin_row(db, make_user)
+    auth_service.change_password(db, user, PASSWORD, "12345678")
+    assert verify_password("12345678", stored_hash(user.id))
+
+
+@pytest.mark.parametrize("current, new, message", [
+    ("wrong-password", "brand-new-pass", WRONG_CURRENT_PASSWORD),
+    (PASSWORD, "short", NEW_PASSWORD_TOO_SHORT),
+    (PASSWORD, PASSWORD, NEW_PASSWORD_SAME),
+    # Order: the current password is checked first, then length, then sameness.
+    ("wrong-password", "short", WRONG_CURRENT_PASSWORD),
+    ("1234567", "1234567", WRONG_CURRENT_PASSWORD),
+])
+def test_change_password_rules(db, make_user, current, new, message):
+    user = admin_row(db, make_user)
+    before = stored_hash(user.id)
+    with pytest.raises(ValidationFailed) as e:
+        auth_service.change_password(db, user, current, new)
+    assert e.value.message == message
+    assert stored_hash(user.id) == before
+
+
+def test_change_password_messages():
+    assert WRONG_CURRENT_PASSWORD == "Current password is incorrect"
+    assert NEW_PASSWORD_TOO_SHORT == "New password must be at least 8 characters"
+    assert NEW_PASSWORD_SAME == "New password must be different from the current password"
+
+
+# ---------- active_user ----------
+
+def test_active_user(db, make_user):
+    a = make_user(role="agent")
+    assert auth_service.active_user(db, a.id).id == a.id
+
+
+def test_active_user_unknown(db, make_user):
+    with pytest.raises(Unauthorized) as e:
+        auth_service.active_user(db, str(uuid.uuid4()))
+    assert e.value.message == INVALID_TOKEN == "Invalid or expired token"
+
+
+def test_active_user_disabled(db, make_user):
+    a = make_user(role="admin")
+    set_active(a.id, False)
+    with pytest.raises(Unauthorized) as e:
+        auth_service.active_user(db, a.id)
+    assert e.value.message == INVALID_TOKEN

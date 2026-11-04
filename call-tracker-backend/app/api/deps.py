@@ -10,7 +10,7 @@ from app.core.security import (
     ALGORITHM, CLAIM_DEVICE_ID, CLAIM_DEVICE_SESSION, SECRET_KEY,
 )
 from app.db.session import SessionLocal
-from app.services import device_service
+from app.services import auth_service, device_service
 from app.services.errors import Unauthorized
 
 
@@ -54,10 +54,12 @@ def get_current_user(
     except JWTError:
         raise cred_error
 
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    # Unchanged revocation check: disabling a user instantly invalidates their tokens.
-    if user is None or not user.is_active:
-        raise cred_error
+    # Unknown or disabled user -> same 401. The is_active check inside is the
+    # revocation mechanism: disabling a user instantly invalidates their tokens.
+    try:
+        user = auth_service.active_user(db, user_id)
+    except Unauthorized as e:
+        raise cred_error from e
 
     # --- device binding ("newest device wins") ---
     # Tokens without device claims (admin tokens, pre-binding agent tokens) pass.

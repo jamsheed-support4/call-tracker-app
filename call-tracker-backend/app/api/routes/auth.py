@@ -2,10 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
-from app import models
 from app.api.deps import get_db
 from app.core import rate_limit
-from app.core.security import create_token, verify_password
+from app.services import auth_service
+from app.services.errors import Unauthorized
 
 router = APIRouter()
 
@@ -21,26 +21,15 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
             detail="Too many failed attempts. Please try again in a few minutes.",
             headers={"Retry-After": str(wait)},
         )
-    user = db.query(models.User).filter(models.User.email == form.username.lower()).first()
-    # Password login is for admins only. Agents pair their phone with a connect
-    # code (POST /devices/connect), which issues a device-bound token; a password
-    # token would not be device-bound and would escape "newest device wins".
-    # An agent, a disabled account, a missing password or a wrong one all fail
-    # the same way, so the response never reveals which accounts are agents,
-    # which are disabled, or that a disabled account's password was right.
-    if (
-        not user
-        or user.role == "agent"
-        or not user.password_hash
-        or not verify_password(form.password, user.password_hash)
-        or not user.is_active
-    ):
+    try:
+        result = auth_service.login(db, form.username, form.password)
+    except Unauthorized as e:
         rate_limit.record_failure(ip)
-        raise HTTPException(status_code=401, detail="Incorrect email or password")
-    token = create_token(user_id=user.id, role=user.role)
+        raise HTTPException(status_code=401, detail=e.message) from e
     rate_limit.reset(ip)
+    user = result.user
     return {
-        "access_token": token,
+        "access_token": result.access_token,
         "token_type": "bearer",
         "user": {"id": user.id, "name": user.name, "email": user.email, "role": user.role},
     }
