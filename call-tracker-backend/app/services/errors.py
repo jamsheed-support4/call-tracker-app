@@ -32,3 +32,7 @@ class Conflict(ServiceError):
 
 class Unauthorized(ServiceError):
     """The caller's credential is not accepted (e.g. bad connect code, stale device token)."""
+
+
+class Unavailable(ServiceError):
+    """Something the service depends on (e.g. recording storage) failed; worth retrying."""

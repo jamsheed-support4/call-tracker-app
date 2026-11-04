@@ -121,7 +121,7 @@ class FakeStorage:
 
     def download_file(self, key):
         if key not in self.files:
-            raise KeyError(key)  # boto raises NoSuchKey; the route catches any Exception
+            raise storage.FileNotFound(key)  # what the real one raises for NoSuchKey
         return self.files[key][0]
 
 

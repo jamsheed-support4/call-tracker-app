@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.core.constants import is_no_recording_direction_sql
 from app.services import audio_convert
-from app.services.errors import Forbidden, NotFound
+from app.services.errors import Forbidden, NotFound, Unavailable
 from app.services.validation import canonical_uuid
 from app.storage import storage
 
@@ -25,6 +25,7 @@ CALL_NOT_FOUND = "Call not found"
 CALL_NOT_YOURS = "This call belongs to another user"
 NO_RECORDING = "No recording"
 FILE_MISSING = "File missing"
+STORAGE_UNAVAILABLE = "Recording storage unavailable, try again later"
 
 
 # ---------- upload from the phone ----------
@@ -162,7 +163,8 @@ def get_recording_audio(db: Session, call_id: str) -> RecordingAudio:
     """The stored audio for a call, read from storage.
 
     Raises ValidationFailed (bad call_id), NotFound(NO_RECORDING) when the call
-    has no recording row, NotFound(FILE_MISSING) when storage can't return it.
+    has no recording row, NotFound(FILE_MISSING) when storage has no such file,
+    Unavailable(STORAGE_UNAVAILABLE) when storage fails any other way (logged).
     """
     call_id = canonical_uuid(call_id, "call_id")
     rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
@@ -170,8 +172,11 @@ def get_recording_audio(db: Session, call_id: str) -> RecordingAudio:
         raise NotFound(NO_RECORDING)
     try:
         data = storage.download_file(rec.storage_key)
+    except storage.FileNotFound:
+        raise NotFound(FILE_MISSING) from None
     except Exception:
-        raise NotFound(FILE_MISSING)
+        logging.exception("Could not read recording %s from storage", rec.storage_key)
+        raise Unavailable(STORAGE_UNAVAILABLE)
     return RecordingAudio(
         data=data,
         # The type recorded at upload; the key's extension only when that is unusable.

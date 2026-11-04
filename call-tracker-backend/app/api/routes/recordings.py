@@ -6,11 +6,11 @@ from app import models
 from app.api.deps import get_current_user, get_db, require_admin
 from app.schemas.recordings import PendingRecordingOut
 from app.services import recording_service
-from app.services.errors import Forbidden, NotFound, ServiceError, ValidationFailed
+from app.services.errors import Forbidden, NotFound, ServiceError, Unavailable, ValidationFailed
 
 router = APIRouter()
 
-_STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403}
+_STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403, Unavailable: 503}
 
 
 @router.post("/recordings/upload")

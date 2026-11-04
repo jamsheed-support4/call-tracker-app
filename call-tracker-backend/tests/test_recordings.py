@@ -254,6 +254,20 @@ def test_playback_file_missing_from_storage(api, admin, agent):
     assert res.json() == {"detail": "File missing"}
 
 
+def test_playback_storage_error_is_503(api, admin, agent, monkeypatch):
+    from app.storage import storage
+
+    def broken(key):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(storage, "download_file", broken)
+    call_id = add_call(agent)
+    add_recording(call_id, f"{call_id}.m4a")
+    res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
+    assert res.status_code == 503
+    assert res.json() == {"detail": "Recording storage unavailable, try again later"}
+
+
 def test_playback_malformed_call_id_is_422(api, admin):
     res = api.get("/admin/calls/not-a-uuid/recording", headers=admin.headers)
     assert res.status_code == 422

@@ -12,9 +12,9 @@ import pytest
 from app import models
 from app.db.session import SessionLocal
 from app.services import audio_convert, recording_service
-from app.services.errors import Forbidden, NotFound, ValidationFailed
+from app.services.errors import Forbidden, NotFound, Unavailable, ValidationFailed
 from app.services.recording_service import (
-    CALL_NOT_FOUND, CALL_NOT_YOURS, FILE_MISSING, NO_RECORDING,
+    CALL_NOT_FOUND, CALL_NOT_YOURS, FILE_MISSING, NO_RECORDING, STORAGE_UNAVAILABLE,
     PENDING_RECORDINGS_MAX, PENDING_RECORDINGS_WINDOW,
 )
 from conftest import add_call, add_device, add_recording
@@ -306,6 +306,21 @@ def test_get_recording_audio_file_missing(db, make_agent):
     with pytest.raises(NotFound) as e:
         recording_service.get_recording_audio(db, call_id)
     assert e.value.message == FILE_MISSING
+
+
+def test_get_recording_audio_storage_error_is_unavailable(db, make_agent, monkeypatch, caplog):
+    def broken(key):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(recording_service.storage, "download_file", broken)
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.m4a")
+    with pytest.raises(Unavailable) as e:
+        recording_service.get_recording_audio(db, call_id)
+    assert e.value.message == STORAGE_UNAVAILABLE
+    assert f"Could not read recording {call_id}.m4a from storage" in caplog.text
+    assert "bucket unreachable" in caplog.text
 
 
 def test_get_recording_audio_malformed_id(db):
