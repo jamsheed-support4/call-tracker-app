@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 
 
 # Call types that never have a conversation, so never a recording. Some phones
@@ -24,6 +24,13 @@ def is_no_recording_direction(direction: Optional[str]) -> bool:
 def is_no_recording_direction_sql(column):
     """The same rule as is_no_recording_direction(), as a SQL condition."""
     return func.lower(func.trim(column)).in_(NO_RECORDING_DIRECTIONS)
+
+
+def talk_seconds_sql(direction, duration):
+    """A call's talk time, for every duration sum or average: 0 for missed,
+    rejected and blocked calls (whatever they store is ring time), otherwise
+    the stored duration (NULL as 0)."""
+    return case((is_no_recording_direction_sql(direction), 0), else_=func.coalesce(duration, 0))
 
 
 # What counts as a missed call, for every report (dashboard summary and the

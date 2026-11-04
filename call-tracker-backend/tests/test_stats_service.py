@@ -336,3 +336,42 @@ def test_missed_callbacks_ignore_future_calls(db, callback_calls):
     # A 'to' after now reads as now (no 400, same report).
     r2 = stats_service.missed_callback_report(db, to=NOW + timedelta(days=5), now=NOW)
     assert r2["summary"] == r["summary"] and r2["cases_total"] == 6
+
+
+# ---------- durations: missed / rejected / blocked are 0 seconds ----------
+
+def test_ring_time_is_not_talk_time(db, make_agent):
+    """Rows stored before ingest zeroed ring time (or written some other way)
+    can still carry a duration on a missed call; no figure counts it."""
+    a = make_agent("Asha")
+    add_call(a, "outgoing", day(1), 100)
+    add_call(a, "incoming", day(1), 50)
+    add_call(a, "outgoing", day(1), 0)          # unanswered: no talk time
+    add_call(a, "Missed", day(1), 40)           # ring time, any case
+    add_call(a, " rejected ", day(1), 20)
+    add_call(a, "BLOCKED", day(1), 15)
+    add_call(a, None, day(1), 30)               # unknown direction: its duration counts
+
+    t = call_totals(db, now=NOW)
+    # Same denominator as before: calls with talk time > 0 (100, 50, 30), not all 7.
+    assert (t.total_calls, t.avg_duration_seconds, t.missed_calls) == (7, 60.0, 2)
+    assert stats_service.agent_totals(db, now=NOW) == [
+        {"user_id": a.id, "total_calls": 7, "total_minutes": 3.0}]  # 180 s, not 255
+
+
+@pytest.mark.parametrize("direction,duration,seconds", [
+    ("outgoing", 90, 90), ("incoming", 5, 5), ("missed", 12, 0), ("Rejected", 7, 0),
+    (" blocked ", 3, 0), (None, 4, 4), ("outgoing", None, 0),
+])
+def test_talk_seconds_sql(clean_db, direction, duration, seconds):
+    from sqlalchemy import Integer, String, literal, select
+
+    from app.core.constants import is_no_recording_direction, talk_seconds_sql
+    from app.db.session import engine
+
+    with engine.connect() as conn:
+        got = conn.execute(select(talk_seconds_sql(
+            literal(direction, String), literal(duration, Integer)))).scalar()
+    assert got == seconds
+    # Agrees with the Python rule ingest uses.
+    assert (seconds == 0) == (is_no_recording_direction(direction) or not duration)

@@ -25,7 +25,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Query, Session
 
 from app import models
-from app.core.constants import IST, as_ist, is_missed_sql
+from app.core.constants import IST, as_ist, is_missed_sql, talk_seconds_sql
 from app.services import missed_callbacks
 from app.services.errors import ValidationFailed
 
@@ -82,12 +82,14 @@ def agent_totals(
     agent_id: Optional[uuid.UUID] = None,
     now: Optional[datetime] = None,
 ) -> list[dict]:
-    """Calls and talk time per agent (only agents with calls in range)."""
+    """Calls and talk time per agent (only agents with calls in range).
+    Missed, rejected and blocked calls add 0 seconds."""
     Call = models.Call
+    talk = talk_seconds_sql(Call.direction, Call.duration_sec)
     q = db.query(
         Call.user_id,
         func.count(Call.id).label("total_calls"),
-        func.coalesce(func.sum(Call.duration_sec), 0).label("total_seconds"),
+        func.coalesce(func.sum(talk), 0).label("total_seconds"),
     )
     rows = _scoped(q, since, until, agent_id, now).group_by(Call.user_id).all()
     return [
@@ -113,7 +115,7 @@ class TopCaller:
 class CallTotals:
     total_calls: int
     top_caller: Optional[TopCaller]  # None when there are no calls
-    avg_duration_seconds: float      # over calls with duration > 0; 0 if none
+    avg_duration_seconds: float      # over calls with talk time > 0; 0 if none
     missed_calls: int
     missed_call_rate: float          # fraction 0..1 (missed ÷ total); 0 if no calls
 
@@ -137,12 +139,17 @@ def call_totals(
     agent_id: Optional[uuid.UUID] = None,
     now: Optional[datetime] = None,
 ) -> CallTotals:
-    """Headline numbers for the calls in range. All aggregation is in SQL."""
+    """Headline numbers for the calls in range. All aggregation is in SQL.
+
+    avg_duration_seconds averages talk time over the calls that have some
+    (talk time > 0), not over all calls. Missed, rejected and blocked calls
+    have none, whatever duration they store."""
     Call = models.Call
+    talk = talk_seconds_sql(Call.direction, Call.duration_sec)
     totals = _scoped(db.query(
         func.count(Call.id).label("total"),
         func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
-        func.avg(Call.duration_sec).filter(Call.duration_sec > 0).label("avg_duration"),
+        func.avg(talk).filter(talk > 0).label("avg_duration"),
     ), since, until, agent_id, now).one()
     total = totals.total or 0
     missed = totals.missed or 0

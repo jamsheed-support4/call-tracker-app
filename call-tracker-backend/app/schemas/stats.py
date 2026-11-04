@@ -17,7 +17,7 @@ class DailyCount(BaseModel):
 class StatsSummary(BaseModel):
     total_calls: int
     top_caller: Optional[TopCaller]  # None when there are no calls yet
-    avg_duration_seconds: float  # over calls with duration > 0; 0 if none
+    avg_duration_seconds: float  # over calls with talk time > 0 (missed/rejected/blocked have none); 0 if none
     missed_calls: int
     missed_call_rate: float  # fraction 0..1 (missed ÷ total); 0 if no calls
     daily_counts: list[DailyCount]  # last 14 days incl. today, oldest first
