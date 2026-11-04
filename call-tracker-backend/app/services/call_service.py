@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
-from app.core.constants import IST, is_no_recording_direction, is_no_recording_direction_sql
+from app.core.constants import IST, as_ist, is_no_recording_direction, is_no_recording_direction_sql
 from app.services.errors import Forbidden, NotFound, ValidationFailed
 from app.services.validation import canonical_uuid
 
@@ -191,14 +191,10 @@ class CallFilters:
                 models.Call.contact_name.ilike(pattern, escape="\\"),
             ))
         if self.start_date:
-            q = q.filter(models.Call.started_at >= _as_ist(self.start_date))
+            q = q.filter(models.Call.started_at >= as_ist(self.start_date))
         if self.end_date:
-            q = q.filter(models.Call.started_at <= _as_ist(self.end_date))
+            q = q.filter(models.Call.started_at <= as_ist(self.end_date))
         return q
-
-
-def _as_ist(value: datetime) -> datetime:
-    return value.replace(tzinfo=IST) if value.tzinfo is None else value
 
 
 def filter_calls(

@@ -1,5 +1,5 @@
 """Values shared by more than one router."""
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import func
@@ -47,3 +47,8 @@ MIN_PASSWORD_LENGTH = 8
 
 # Dates without an explicit offset are taken as India time (IST has no DST).
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def as_ist(value: datetime) -> datetime:
+    """A naive datetime is India time; an aware one is left as it is."""
+    return value.replace(tzinfo=IST) if value.tzinfo is None else value

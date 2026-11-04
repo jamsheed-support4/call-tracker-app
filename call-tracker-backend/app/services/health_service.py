@@ -16,7 +16,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import models
-from app.core.constants import ANSWERED_DIRECTIONS, IST
+from app.core.constants import ANSWERED_DIRECTIONS, IST, as_ist
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
@@ -71,10 +71,6 @@ def _ist(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(IST) if dt else None
 
 
-def _as_ist(value: datetime) -> datetime:
-    return value.replace(tzinfo=IST) if value.tzinfo is None else value
-
-
 def agent_health(
     db: Session,
     *,
@@ -87,9 +83,9 @@ def agent_health(
     Naive datetimes are India time. Aggregation is one grouped query."""
     Call = models.Call
     now = now or datetime.now(timezone.utc)
-    in_range = Call.started_at >= _as_ist(since)
+    in_range = Call.started_at >= as_ist(since)
     if until is not None:
-        in_range = in_range & (Call.started_at < _as_ist(until))
+        in_range = in_range & (Call.started_at < as_ist(until))
     # Answered = incoming/outgoing with talk time. Only these expect a recording,
     # so only these form the coverage denominator (and numerator).
     answered = (

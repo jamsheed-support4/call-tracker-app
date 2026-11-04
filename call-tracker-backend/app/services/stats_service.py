@@ -21,7 +21,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Query, Session
 
 from app import models
-from app.core.constants import IST, is_missed_sql
+from app.core.constants import IST, as_ist, is_missed_sql
 from app.services import missed_callbacks
 from app.services.errors import ValidationFailed
 
@@ -34,11 +34,6 @@ FROM_AFTER_TO = "'from' must be before 'to'"
 
 
 # ---------- IST days ----------
-
-def as_ist(value: datetime) -> datetime:
-    """A naive datetime is India time; an aware one is left as it is."""
-    return value.replace(tzinfo=IST) if value.tzinfo is None else value
-
 
 def ist_today(now: Optional[datetime] = None) -> date:
     return (now or datetime.now(timezone.utc)).astimezone(IST).date()
