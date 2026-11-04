@@ -228,6 +228,30 @@ def test_missed_callbacks_unknown_agent_id_is_empty(api, admin):
     assert (r["summary"]["missed_cases"], r["cases"]) == (0, [])
 
 
+def test_future_dated_calls_are_not_counted(api, admin, new_agent):
+    """A phone with a wrong clock can send calls dated in the future: they stay
+    out of every report until their time comes."""
+    now = datetime.now(timezone.utc)
+    a = new_agent(name="Asha")
+    add_call(a, "outgoing", now - timedelta(days=1), 120, "9000000001",
+             status="uploaded", created_at=now - timedelta(hours=2))
+    add_call(a, "outgoing", now + timedelta(days=2), 600, "9000000002", status="uploaded")
+    add_call(a, "missed", now + timedelta(hours=3), 0, "9000000003")
+
+    assert get(api, admin, "/admin/stats") == [
+        {"user_id": a.id, "total_calls": 1, "total_minutes": 2.0}]
+    s = get(api, admin, "/admin/stats/summary")
+    assert (s["total_calls"], s["missed_calls"], s["avg_duration_seconds"],
+            s["top_caller"]["call_count"], sum(d["count"] for d in s["daily_counts"])) == (
+        1, 0, 120.0, 1, 1)
+    r = get(api, admin, "/admin/stats/missed-callbacks",
+            to=(now + timedelta(days=5)).isoformat())  # a 'to' past now is fine
+    assert (r["summary"]["missed_cases"], r["waiting"]) == (0, [])
+    [h] = get(api, admin, "/admin/health")["agents"]
+    assert (h["answered_calls"], h["recordings"]) == (1, 1)
+    assert datetime.fromisoformat(h["last_call_at"]) == now - timedelta(days=1)
+
+
 # ---------- /admin/health ----------
 
 def set_heartbeat(device_id, when):

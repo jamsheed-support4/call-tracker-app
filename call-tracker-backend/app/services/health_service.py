@@ -6,6 +6,9 @@ report or an insights job can call it directly.
 
 Coverage is counted over the calls in [since, until). Sync state (last sync,
 last call, sync badge) is always the agent's state as of `now`, whatever the range.
+
+Nothing after `now` is counted: calls a wrong phone clock dated in the future
+stay out of coverage and last_call_at. Stored data is not changed.
 """
 import uuid
 from dataclasses import dataclass
@@ -83,7 +86,8 @@ def agent_health(
     Naive datetimes are India time. Aggregation is one grouped query."""
     Call = models.Call
     now = now or datetime.now(timezone.utc)
-    in_range = Call.started_at >= as_ist(since)
+    not_future = Call.started_at <= now
+    in_range = (Call.started_at >= as_ist(since)) & not_future
     if until is not None:
         in_range = in_range & (Call.started_at < as_ist(until))
     # Answered = incoming/outgoing with talk time. Only these expect a recording,
@@ -102,7 +106,7 @@ def agent_health(
             func.count(Call.id).filter(answered, Call.recording_status == "uploaded").label("recordings"),
             func.count(Call.id).filter(answered, uploading).label("uploading"),
             func.max(Call.created_at).label("last_synced_at"),  # all time, not just the range
-            func.max(Call.started_at).label("last_call_at"),
+            func.max(Call.started_at).filter(not_future).label("last_call_at"),
         )
         .group_by(Call.user_id)
         .subquery()
@@ -159,7 +163,6 @@ def health_report(
     agent_id: Optional[uuid.UUID] = None,
     now: Optional[datetime] = None,
 ) -> HealthResult:
-    """What /admin/health shows: coverage over the last `days` days up to now
-    (no upper bound, as the dashboard always has)."""
+    """What /admin/health shows: coverage over the last `days` days up to now."""
     now = now or datetime.now(timezone.utc)
     return agent_health(db, since=now - timedelta(days=days), agent_id=agent_id, now=now)

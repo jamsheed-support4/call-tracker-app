@@ -185,3 +185,17 @@ def test_health_uploading_grace_is_relative_to_now(db, make_agent):
 def test_health_empty(db):
     r = health_report(db, now=NOW)
     assert (r.generated_at, r.agents) == (NOW, [])
+
+
+def test_health_ignores_future_calls(db, make_agent):
+    a = make_agent("Asha")
+    add_call(a, "outgoing", NOW - timedelta(days=1), 60, status="uploaded", created_at=OLD)
+    add_call(a, "outgoing", NOW + timedelta(hours=5), 60, status="pending", created_at=OLD)
+    add_call(a, "incoming", NOW + timedelta(days=30), 60, status="uploaded", created_at=OLD)
+    [h] = health_report(db, now=NOW).agents
+    assert (h.answered_calls, h.recordings, h.missing, h.coverage) == (1, 1, 0, 1.0)
+    assert h.last_call_at == NOW - timedelta(days=1)
+    # An explicit until past now stops at now too.
+    [h] = agent_health(db, since=NOW - timedelta(days=7), until=NOW + timedelta(days=60),
+                       now=NOW).agents
+    assert (h.answered_calls, h.last_call_at) == (1, NOW - timedelta(days=1))

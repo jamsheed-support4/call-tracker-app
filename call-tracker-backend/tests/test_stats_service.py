@@ -123,7 +123,7 @@ def test_summary_trend_end_defaults_to_today_in_india(db, summary_calls):
     # 20:00 UTC on the 14th is already 01:30 on the 15th in India.
     late = datetime(2026, 3, 14, 20, 0, tzinfo=timezone.utc)
     assert summary(db, now=late).daily_counts[-1].date == "2026-03-15"
-    assert summary(db, now=late) == summary(db, trend_end=TODAY)
+    assert summary(db, now=late) == summary(db, trend_end=TODAY, now=late)
 
 
 def test_summary_per_agent(db, summary_calls):
@@ -301,3 +301,38 @@ def test_missed_callbacks_from_in_future(db):
     assert e.value.message == FROM_IN_FUTURE
     # from == now is fine.
     assert stats_service.missed_callback_report(db, from_=NOW, now=NOW)["cases"] == []
+
+
+# ---------- calls dated in the future (wrong phone clock) ----------
+
+def test_future_calls_are_never_counted(db, summary_calls):
+    asha, binu = summary_calls
+    add_call(binu, "outgoing", NOW + timedelta(minutes=1), 500)
+    add_call(binu, "missed", NOW + timedelta(days=2), 0)
+    add_call(binu, "outgoing", NOW + timedelta(days=40), 900)
+
+    # The known dataset's numbers, unchanged (Binu would otherwise top the list).
+    s = summary(db, now=NOW)
+    assert (s.total_calls, s.top_caller, s.avg_duration_seconds, s.missed_calls) == (
+        8, TopCaller(asha.id, "Asha", 4), 60.0, 3)
+    assert sorted((r["total_calls"], r["total_minutes"])
+                  for r in stats_service.agent_totals(db, now=NOW)) == [(4, 0.0), (4, 3.0)]
+    # An explicit range past now stops at now too.
+    assert call_totals(db, since=NOW, until=NOW + timedelta(days=60), now=NOW).total_calls == 0
+    # A trend running past today shows nothing on days still to come.
+    assert [d.count for d in daily_counts(db, TODAY, TODAY + timedelta(days=2), now=NOW)] == [3, 0, 0]
+    # Once their time comes, they count.
+    later = NOW + timedelta(days=3)
+    assert call_totals(db, now=later).total_calls == 10
+
+
+def test_missed_callbacks_ignore_future_calls(db, callback_calls):
+    asha, _, _ = callback_calls
+    add_call(asha, "missed", NOW + timedelta(hours=1), 0, "9000000099")       # future miss
+    add_call(asha, "outgoing", NOW + timedelta(minutes=30), 60, "9000000004")  # future "callback"
+    r = stats_service.missed_callback_report(db, now=NOW)
+    assert (r["summary"]["missed_cases"], r["summary"]["called_back"], r["summary"]["waiting"]) == (
+        6, 3, 1)
+    # A 'to' after now reads as now (no 400, same report).
+    r2 = stats_service.missed_callback_report(db, to=NOW + timedelta(days=5), now=NOW)
+    assert r2["summary"] == r["summary"] and r2["cases_total"] == 6

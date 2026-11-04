@@ -11,6 +11,10 @@ an insights job can call them directly. Ranges are [since, until): since is
 inclusive, until exclusive, so back-to-back days never count a call twice.
 Naive datetimes are India time, as in the calls list filters. None means
 "no limit" (or "all agents").
+
+Nothing after `now` (default: the current time) is ever counted: a phone with
+a wrong clock can store calls dated in the future, and those stay out of every
+figure until their time comes. Stored data is not changed.
 """
 import uuid
 from dataclasses import dataclass
@@ -55,12 +59,14 @@ def _scoped(
     since: Optional[datetime],
     until: Optional[datetime],
     agent_id: Optional[uuid.UUID],
+    now: Optional[datetime],
 ) -> Query:
     Call = models.Call
     if since is not None:
         q = q.filter(Call.started_at >= as_ist(since))
     if until is not None:
         q = q.filter(Call.started_at < as_ist(until))
+    q = q.filter(Call.started_at <= (now or datetime.now(timezone.utc)))  # never the future
     if agent_id is not None:
         q = q.filter(Call.user_id == str(agent_id))
     return q
@@ -74,6 +80,7 @@ def agent_totals(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     agent_id: Optional[uuid.UUID] = None,
+    now: Optional[datetime] = None,
 ) -> list[dict]:
     """Calls and talk time per agent (only agents with calls in range)."""
     Call = models.Call
@@ -82,7 +89,7 @@ def agent_totals(
         func.count(Call.id).label("total_calls"),
         func.coalesce(func.sum(Call.duration_sec), 0).label("total_seconds"),
     )
-    rows = _scoped(q, since, until, agent_id).group_by(Call.user_id).all()
+    rows = _scoped(q, since, until, agent_id, now).group_by(Call.user_id).all()
     return [
         {
             "user_id": r.user_id,
@@ -128,6 +135,7 @@ def call_totals(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     agent_id: Optional[uuid.UUID] = None,
+    now: Optional[datetime] = None,
 ) -> CallTotals:
     """Headline numbers for the calls in range. All aggregation is in SQL."""
     Call = models.Call
@@ -135,7 +143,7 @@ def call_totals(
         func.count(Call.id).label("total"),
         func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
         func.avg(Call.duration_sec).filter(Call.duration_sec > 0).label("avg_duration"),
-    ), since, until, agent_id).one()
+    ), since, until, agent_id, now).one()
     total = totals.total or 0
     missed = totals.missed or 0
 
@@ -143,7 +151,7 @@ def call_totals(
         _scoped(
             db.query(Call.user_id, models.User.name, func.count(Call.id).label("call_count"))
             .join(models.User, models.User.id == Call.user_id),
-            since, until, agent_id,
+            since, until, agent_id, now,
         )
         .group_by(Call.user_id, models.User.name)
         .order_by(func.count(Call.id).desc(), models.User.name)  # tie: by name
@@ -165,6 +173,7 @@ def daily_counts(
     last_day: date,
     *,
     agent_id: Optional[uuid.UUID] = None,
+    now: Optional[datetime] = None,
 ) -> list[DailyCount]:
     """Calls per India-time calendar day, first_day..last_day inclusive, oldest
     first, with 0 for days without calls. Days match what the admin sees."""
@@ -175,7 +184,7 @@ def daily_counts(
     since, until = ist_day_start(first_day), ist_day_start(last_day + timedelta(days=1))
     rows = (
         _scoped(db.query(ist_day.label("day"), func.count(Call.id).label("count")),
-                since, until, agent_id)
+                since, until, agent_id, now)
         .group_by(ist_day)
         .all()
     )
@@ -198,9 +207,11 @@ def summary(
     `trend_days` IST days ending on `trend_end` (default: today in India).
 
     The dashboard calls it with no range: all-time totals, last 14 days."""
+    now = now or datetime.now(timezone.utc)
     trend_end = trend_end or ist_today(now)
-    totals = call_totals(db, since=since, until=until, agent_id=agent_id)
-    trend = daily_counts(db, trend_end - timedelta(days=trend_days - 1), trend_end, agent_id=agent_id)
+    totals = call_totals(db, since=since, until=until, agent_id=agent_id, now=now)
+    trend = daily_counts(db, trend_end - timedelta(days=trend_days - 1), trend_end,
+                         agent_id=agent_id, now=now)
     return Summary(**vars(totals), daily_counts=trend)
 
 
@@ -217,21 +228,23 @@ def missed_callback_report(
 ) -> dict:
     """Missed-call callback report (rules in missed_callbacks.py), computed from
     the calls table. from/to (inclusive) filter on each case's FIRST missed
-    call; default: the 30 days up to now. Calls up to 24h either side are also
-    read so cases at the edges group and resolve correctly.
+    call; default: the 30 days up to now. A `to` after now is read as now.
+    Calls up to 24h either side are also read (never past now) so cases at the
+    edges group and resolve correctly.
 
     Raises ValidationFailed if from is in the future, or after to."""
     now = now or datetime.now(timezone.utc)
     if from_ is not None and as_ist(from_) > now:
         raise ValidationFailed(FROM_IN_FUTURE)
-    to = as_ist(to) if to is not None else now
+    to = min(as_ist(to), now) if to is not None else now
     from_ = as_ist(from_) if from_ is not None else to - timedelta(days=MISSED_CALLBACK_DEFAULT_DAYS)
     if from_ > to:
         raise ValidationFailed(FROM_AFTER_TO)
 
     # The waiting list ignores from/to: it is every case still open now, so the
     # query also covers the last 24h (plus the 24h before, which can hold the
-    # first miss of a case those calls belong to).
+    # first miss of a case those calls belong to). It stops at now: calls
+    # dated later (a wrong phone clock) are never read.
     window = missed_callbacks.CASE_WINDOW
     Call = models.Call
     q = db.query(
@@ -240,7 +253,7 @@ def missed_callback_report(
     ).filter(
         Call.phone_number.isnot(None),
         Call.started_at >= min(from_, now - window) - window,
-        Call.started_at <= max(to + window, now),
+        Call.started_at <= now,
     )
     if agent_id is not None:
         q = q.filter(Call.user_id == str(agent_id))
