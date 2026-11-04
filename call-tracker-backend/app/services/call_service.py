@@ -22,6 +22,7 @@ from sqlalchemy.orm import Query, Session, joinedload
 from app import models
 from app.core.constants import IST, is_no_recording_direction, is_no_recording_direction_sql
 from app.services.errors import Forbidden, NotFound, ValidationFailed
+from app.services.validation import canonical_uuid
 
 DEVICE_NOT_FOUND = "Device not found"
 DEVICE_NOT_YOURS = "This device belongs to another user"
@@ -38,15 +39,6 @@ SORTABLE_CALL_COLUMNS = {
 
 EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording"]
 EXPORT_CHUNK = 500  # rows fetched from the DB (and written out) at a time
-
-
-def _uuid(value: Union[str, uuid.UUID], name: str) -> str:
-    """Canonical form of an id; a malformed one is ValidationFailed (the API's 422),
-    so it never reaches the database as an unhandled error."""
-    try:
-        return str(value if isinstance(value, uuid.UUID) else uuid.UUID(value))
-    except (ValueError, TypeError, AttributeError):
-        raise ValidationFailed(f"{name} must be a valid UUID") from None
 
 
 # ---------- sync from the phone ----------
@@ -113,8 +105,8 @@ def receive_batch(
         raise ValidationFailed(BATCH_TOO_LARGE)
 
     # Calls may only be filed under one of the caller's own devices.
-    device_id = _uuid(device_id, "device_id")
-    user_id = _uuid(user_id, "user_id")
+    device_id = canonical_uuid(device_id, "device_id")
+    user_id = canonical_uuid(user_id, "user_id")
     owner = db.query(models.Device.user_id).filter(models.Device.id == device_id).scalar()
     if owner is None:
         raise NotFound(DEVICE_NOT_FOUND)
@@ -185,7 +177,7 @@ class CallFilters:
     def apply(self, q: Query) -> Query:
         """Add these filters to a query that selects from calls."""
         if self.user_id:
-            q = q.filter(models.Call.user_id == _uuid(self.user_id, "user_id"))
+            q = q.filter(models.Call.user_id == canonical_uuid(self.user_id, "user_id"))
         if self.direction:
             # Whole value, case-insensitive: "missed" matches "Missed" but not
             # "rejected" or " missed ". Both sides lowered by Postgres, so they agree.

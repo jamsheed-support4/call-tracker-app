@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 from app import models
 from app.core.constants import is_no_recording_direction_sql
 from app.services import audio_convert
-from app.services.call_service import _uuid
 from app.services.errors import Forbidden, NotFound
+from app.services.validation import canonical_uuid
 from app.storage import storage
 
 CALL_NOT_FOUND = "Call not found"
@@ -52,7 +52,7 @@ def upload_recording(
     are what the client declared. Re-uploading replaces the stored recording.
     Raises ValidationFailed (bad device_id), NotFound, Forbidden.
     """
-    device_id = _uuid(device_id, "device_id")
+    device_id = canonical_uuid(device_id, "device_id")
     # Find the call this recording belongs to.
     call = (
         db.query(models.Call)
@@ -161,7 +161,7 @@ def get_recording_audio(db: Session, call_id: str) -> RecordingAudio:
     Raises ValidationFailed (bad call_id), NotFound(NO_RECORDING) when the call
     has no recording row, NotFound(FILE_MISSING) when storage can't return it.
     """
-    call_id = _uuid(call_id, "call_id")
+    call_id = canonical_uuid(call_id, "call_id")
     rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
     if not rec:
         raise NotFound(NO_RECORDING)
