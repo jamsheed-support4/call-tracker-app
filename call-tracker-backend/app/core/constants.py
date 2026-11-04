@@ -50,6 +50,9 @@ def is_missed_sql(column):
 # Shortest password accepted anywhere passwords are set (admin change-password,
 # agent create/edit).
 MIN_PASSWORD_LENGTH = 8
+# Longest password accepted where a usable admin password is set: bcrypt only
+# uses the first 72 bytes, so anything after them would be silently ignored.
+MAX_PASSWORD_BYTES = 72
 
 
 # Dates without an explicit offset are taken as India time (IST has no DST).

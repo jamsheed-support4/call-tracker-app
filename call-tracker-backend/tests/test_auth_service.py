@@ -16,7 +16,7 @@ from app.db.session import SessionLocal
 from app.services import auth_service
 from app.services.auth_service import (
     INVALID_CREDENTIALS, INVALID_TOKEN, NEW_PASSWORD_SAME, NEW_PASSWORD_TOO_SHORT,
-    WRONG_CURRENT_PASSWORD,
+    PASSWORD_TOO_LONG, WRONG_CURRENT_PASSWORD,
 )
 from app.services.errors import Unauthorized, ValidationFailed
 from conftest import PASSWORD, set_active
@@ -192,6 +192,9 @@ def test_change_password_exactly_min_length(db, make_user):
     # Order: the current password is checked first, then length, then sameness.
     ("wrong-password", "short", WRONG_CURRENT_PASSWORD),
     ("1234567", "1234567", WRONG_CURRENT_PASSWORD),
+    (PASSWORD, "x" * 73, PASSWORD_TOO_LONG),
+    (PASSWORD, "é" * 37, PASSWORD_TOO_LONG),  # 37 characters, 74 bytes
+    ("wrong-password", "x" * 73, WRONG_CURRENT_PASSWORD),
 ])
 def test_change_password_rules(db, make_user, current, new, message):
     user = admin_row(db, make_user)
@@ -202,10 +205,25 @@ def test_change_password_rules(db, make_user, current, new, message):
     assert stored_hash(user.id) == before
 
 
+@pytest.mark.parametrize("new", ["x" * 72, "é" * 36, "€" * 24])  # each exactly 72 bytes
+def test_change_password_exactly_max_bytes(db, make_user, new):
+    user = admin_row(db, make_user)
+    auth_service.change_password(db, user, PASSWORD, new)
+    assert verify_password(new, stored_hash(user.id))
+
+
+def test_password_too_long_counts_utf8_bytes():
+    assert not auth_service.password_too_long("x" * 72)
+    assert auth_service.password_too_long("x" * 73)
+    assert not auth_service.password_too_long("€" * 24)  # 72 bytes
+    assert auth_service.password_too_long("€" * 25)      # 75 bytes, 25 characters
+
+
 def test_change_password_messages():
     assert WRONG_CURRENT_PASSWORD == "Current password is incorrect"
     assert NEW_PASSWORD_TOO_SHORT == "New password must be at least 8 characters"
     assert NEW_PASSWORD_SAME == "New password must be different from the current password"
+    assert PASSWORD_TOO_LONG == "Password must be at most 72 bytes"
 
 
 # ---------- active_user ----------

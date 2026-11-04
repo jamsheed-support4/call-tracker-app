@@ -15,7 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import models
-from app.core.constants import MIN_PASSWORD_LENGTH
+from app.core.constants import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH
 from app.core.security import (
     TOKEN_EXPIRE_HOURS, create_token, dummy_verify_password, hash_password, verify_password,
 )
@@ -31,6 +31,7 @@ INVALID_TOKEN = "Invalid or expired token"
 WRONG_CURRENT_PASSWORD = "Current password is incorrect"
 NEW_PASSWORD_TOO_SHORT = f"New password must be at least {MIN_PASSWORD_LENGTH} characters"
 NEW_PASSWORD_SAME = "New password must be different from the current password"
+PASSWORD_TOO_LONG = f"Password must be at most {MAX_PASSWORD_BYTES} bytes"
 
 # Password login only ever issues admin tokens (agents are refused below), and
 # those expire. Agent tokens come from device_service.connect_device and don't.
@@ -72,14 +73,22 @@ def login(db: Session, email: str, password: str) -> Login:
     return Login(user=user, access_token=token)
 
 
+def password_too_long(password: str) -> bool:
+    """Whether bcrypt would ignore part of this password (over 72 bytes as UTF-8)."""
+    return len(password.encode("utf-8")) > MAX_PASSWORD_BYTES
+
+
 def change_password(db: Session, user: models.User, current_password: str, new_password: str) -> None:
     """Change the user's own password. Raises ValidationFailed for a wrong
-    current password, a too-short new one, or one equal to the current one
-    (checked in that order). Existing tokens stay valid. Commits."""
+    current password, a new one that is too short or too long (over 72 bytes),
+    or one equal to the current one (checked in that order). Existing tokens
+    stay valid. Commits."""
     if not verify_password(current_password, user.password_hash):
         raise ValidationFailed(WRONG_CURRENT_PASSWORD)
     if len(new_password) < MIN_PASSWORD_LENGTH:
         raise ValidationFailed(NEW_PASSWORD_TOO_SHORT)
+    if password_too_long(new_password):
+        raise ValidationFailed(PASSWORD_TOO_LONG)
     if new_password == current_password:
         raise ValidationFailed(NEW_PASSWORD_SAME)
 

@@ -394,3 +394,19 @@ def test_create_admin_script_lowercases_and_checks_case_insensitively(db, make_u
     with pytest.raises(SystemExit):
         create_admin.main()
     assert user_count() == 1
+
+
+def test_create_admin_script_rejects_password_over_72_bytes(db, monkeypatch, capsys):
+    from scripts import create_admin
+
+    answers = iter(["Root", "root@example.com", "é" * 37])  # 74 bytes
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    with pytest.raises(SystemExit) as e:
+        create_admin.main()
+    assert e.value.code == 1
+    assert "Password must be at most 72 bytes" in capsys.readouterr().out
+    assert user_count() == 0
+
+    answers = iter(["Root", "root@example.com", "é" * 36])  # exactly 72 bytes
+    create_admin.main()
+    assert user_count() == 1

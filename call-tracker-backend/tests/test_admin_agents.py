@@ -387,12 +387,20 @@ def test_change_password_exactly_min_length(api, admin):
     ("wrong-current", "short", "Current password is incorrect"),  # checked first
     (PASSWORD, "1234567", "New password must be at least 8 characters"),
     (PASSWORD, PASSWORD, "New password must be different from the current password"),
+    (PASSWORD, "x" * 73, "Password must be at most 72 bytes"),
+    (PASSWORD, "é" * 37, "Password must be at most 72 bytes"),  # 37 characters, 74 bytes
 ])
 def test_change_password_errors(api, admin, current, new, detail):
     res = change(api, admin, current, new)
     assert res.status_code == 400
     assert res.json() == {"detail": detail}
     assert login(api, "admin@test.local", PASSWORD).status_code == 200  # unchanged
+
+
+def test_change_password_exactly_72_bytes(api, admin):
+    new = "é" * 36  # 72 bytes
+    assert change(api, admin, PASSWORD, new).json() == {"ok": True}
+    assert login(api, "admin@test.local", new).status_code == 200
 
 
 def test_change_password_missing_fields_is_422(api, admin):
