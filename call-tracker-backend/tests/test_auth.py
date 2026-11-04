@@ -93,6 +93,13 @@ def test_login_email_is_case_insensitive(api, admin):
     assert login(api, "ADMIN@Test.Local", PASSWORD).status_code == 200
 
 
+def test_login_works_for_mixed_case_stored_email(api, make_user):
+    # Rows written before emails were normalised can hold capitals.
+    make_user(role="admin", email="Boss@Test.Local")
+    for typed in ("Boss@Test.Local", "boss@test.local", "BOSS@TEST.LOCAL"):
+        assert login(api, typed, PASSWORD).status_code == 200
+
+
 @pytest.mark.parametrize("email,password", [
     ("admin@test.local", "wrong-password"),
     ("nobody@test.local", PASSWORD),

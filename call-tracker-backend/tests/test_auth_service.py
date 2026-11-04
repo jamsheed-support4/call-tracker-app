@@ -77,6 +77,13 @@ def test_login_email_is_case_insensitive(db, make_user):
     assert auth_service.login(db, "BOSS@X.Test", PASSWORD).user.id == a.id
 
 
+def test_login_matches_mixed_case_stored_email(db, make_user):
+    # A row stored before emails were normalised.
+    a = make_user(role="admin", email="Boss@X.Test")
+    for typed in ("Boss@X.Test", "boss@x.test", "BOSS@X.TEST"):
+        assert auth_service.login(db, typed, PASSWORD).user.id == a.id
+
+
 def test_agent_is_blocked_even_with_right_password(db, make_user):
     a = make_user(role="agent")
     with pytest.raises(Unauthorized) as e:

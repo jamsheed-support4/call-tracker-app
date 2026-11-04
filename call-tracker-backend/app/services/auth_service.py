@@ -11,12 +11,14 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import models
 from app.core.constants import MIN_PASSWORD_LENGTH
 from app.core.security import TOKEN_EXPIRE_HOURS, create_token, hash_password, verify_password
 from app.services.errors import Unauthorized, ValidationFailed
+from app.services.user_email import normalize_email
 
 # One message for every failed login, so the response never reveals which
 # accounts exist, are agents, are disabled, or had the right password.
@@ -43,14 +45,19 @@ class Login:
 def login(db: Session, email: str, password: str) -> Login:
     """Password login. Raises Unauthorized(INVALID_CREDENTIALS) on any failure.
 
-    The email is matched case-insensitively (it is lowered before lookup).
+    The email is matched case-insensitively on both sides, so a row stored
+    before emails were normalised (e.g. "Boss@X.test") can still log in.
     Password login is for admins only: agents pair their phone with a connect
     code (POST /devices/connect), which issues a device-bound token; a password
     token would not be device-bound and would escape "newest device wins".
     An agent, a disabled account, a missing password or a wrong one all fail
     the same way.
     """
-    user = db.query(models.User).filter(models.User.email == email.lower()).first()
+    user = (
+        db.query(models.User)
+        .filter(func.lower(models.User.email) == normalize_email(email))
+        .first()
+    )
     if (
         not user
         or user.role == "agent"
