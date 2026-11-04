@@ -375,3 +375,20 @@ def test_talk_seconds_sql(clean_db, direction, duration, seconds):
     assert got == seconds
     # Agrees with the Python rule ingest uses.
     assert (seconds == 0) == (is_no_recording_direction(direction) or not duration)
+
+
+# ---------- top caller ----------
+
+def test_top_caller_tie_same_name_goes_to_lowest_agent_id(db, make_agent):
+    twins = [make_agent("Asha") for _ in range(3)]
+    for a in twins:
+        add_call(a, "outgoing", day(1), 10)
+        add_call(a, "outgoing", day(2), 10)
+    make_agent("Aarav")  # sorts first by name, but has no calls
+    lowest = min(twins, key=lambda a: uuid.UUID(a.id))
+    for _ in range(3):  # the same answer every time
+        assert call_totals(db, now=NOW).top_caller == TopCaller(lowest.id, "Asha", 2)
+    # More calls still beats name and id.
+    highest = max(twins, key=lambda a: uuid.UUID(a.id))
+    add_call(highest, "outgoing", day(3), 10)
+    assert call_totals(db, now=NOW).top_caller == TopCaller(highest.id, "Asha", 3)

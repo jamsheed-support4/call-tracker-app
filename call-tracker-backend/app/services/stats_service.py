@@ -161,7 +161,8 @@ def call_totals(
             since, until, agent_id, now,
         )
         .group_by(Call.user_id, models.User.name)
-        .order_by(func.count(Call.id).desc(), models.User.name)  # tie: by name
+        # Ties: by name, then by agent id, so the same data always gives the same answer.
+        .order_by(func.count(Call.id).desc(), models.User.name, Call.user_id)
         .first()
     )
 
