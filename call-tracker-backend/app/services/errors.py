@@ -41,3 +41,7 @@ class Unauthorized(ServiceError):
 
 class Unavailable(ServiceError):
     """Something the service depends on (e.g. recording storage) failed; worth retrying."""
+
+
+class TooLarge(ServiceError):
+    """An upload is over the size limit (e.g. a recording over MAX_UPLOAD_BYTES)."""

@@ -199,3 +199,21 @@ def test_health_ignores_future_calls(db, make_agent):
     [h] = agent_health(db, since=NOW - timedelta(days=7), until=NOW + timedelta(days=60),
                        now=NOW).agents
     assert (h.answered_calls, h.last_call_at) == (1, NOW - timedelta(days=1))
+
+
+def test_too_large_counts_like_not_found(db, make_agent):
+    # A call refused as too large is a missing recording, never "uploading",
+    # even when it was received a moment ago.
+    found = {}
+    for status in ("not_found", "too_large"):
+        a = make_agent(status)
+        add_call(a, "incoming", NOW - timedelta(days=1), 10, status="uploaded", created_at=OLD)
+        add_call(a, "outgoing", NOW - timedelta(days=1), 10, status=status, created_at=OLD)
+        add_call(a, "outgoing", NOW - timedelta(minutes=5), 10, status=status,
+                 created_at=NOW - timedelta(minutes=1))
+        [h] = agent_health(db, since=NOW - timedelta(days=7), agent_id=a.id, now=NOW).agents
+        found[status] = h
+    nf, tl = found["not_found"], found["too_large"]
+    assert (tl.answered_calls, tl.recordings, tl.missing, tl.uploading, tl.coverage, tl.recording_badge) \
+        == (nf.answered_calls, nf.recordings, nf.missing, nf.uploading, nf.coverage, nf.recording_badge) \
+        == (3, 1, 2, 0, 0.3333, "low")

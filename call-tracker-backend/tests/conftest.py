@@ -70,6 +70,7 @@ command.upgrade(Config(os.path.join(BACKEND_DIR, "alembic.ini")), "head")
 # pin the behaviour of get_current_user / require_admin too. Imported here,
 # after the env vars above are set, so the app binds to the test database.
 # ---------------------------------------------------------------------------
+import io  # noqa: E402
 import uuid  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -84,7 +85,7 @@ from app.core.security import create_token, hash_password  # noqa: E402
 from app.db.session import SessionLocal, engine  # noqa: E402
 from app.services import connect_code as connect_code_service  # noqa: E402
 from app import storage  # noqa: E402
-from app.storage import FileNotFound, StorageBackend, StoredFile  # noqa: E402
+from app.storage import FileNotFound, StorageBackend, StoredFile, StoredStream  # noqa: E402
 
 PASSWORD = "correct-horse-1"
 
@@ -116,6 +117,7 @@ class FakeStorage(StorageBackend):
 
     def __init__(self):
         self.files: dict[str, tuple[bytes, str]] = {}  # key -> (data, content_type)
+        self.opened: list[io.BytesIO] = []  # bodies handed out by open()
 
     def put(self, key, fileobj, content_type):
         self.files[key] = (fileobj.read(), content_type)
@@ -124,6 +126,14 @@ class FakeStorage(StorageBackend):
         if key not in self.files:
             raise FileNotFound(key)  # what the real backends raise for a missing file
         return StoredFile(*self.files[key])
+
+    def open(self, key):
+        if key not in self.files:
+            raise FileNotFound(key)
+        data, content_type = self.files[key]
+        body = io.BytesIO(data)
+        self.opened.append(body)  # tests check these get closed
+        return StoredStream(body, len(data), content_type)
 
     def delete(self, key):
         self.files.pop(key, None)
@@ -313,3 +323,36 @@ def sample_calls(new_agent):
                        "Meena"),
     }
     return SimpleNamespace(asha=asha, binu=binu, ids=ids)
+
+
+@pytest.fixture
+def fake_conversion(monkeypatch):
+    """Replace ffmpeg: fake_conversion(b"out") makes conversions produce b"out"
+    (an Exception instead makes them fail). Returns what each conversion was
+    given, as (input bytes, source extension)."""
+    from contextlib import contextmanager
+    import shutil
+    import tempfile
+    from app.services import audio_convert
+
+    def install(result):
+        seen = []
+
+        @contextmanager
+        def fake(source, ext):
+            seen.append((source.read(), ext))
+            if isinstance(result, Exception):
+                raise result
+            work = tempfile.mkdtemp(prefix="fake-convert-")
+            try:
+                path = os.path.join(work, "out.m4a")
+                with open(path, "wb") as f:
+                    f.write(result)
+                yield path
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+        monkeypatch.setattr(audio_convert, "converted_to_m4a", fake)
+        return seen
+
+    return install

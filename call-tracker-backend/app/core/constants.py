@@ -11,6 +11,11 @@ NO_RECORDING_DIRECTIONS = ("missed", "rejected", "blocked")
 # Only these can be "answered" (and so expected to have a recording).
 ANSWERED_DIRECTIONS = ("incoming", "outgoing")
 
+# Stored recording_status values that mean "don't ask the phone for this
+# recording": already stored, no talk time, or rejected as over the size limit.
+# Used by /recordings/pending and by need_recording in /calls/batch.
+RECORDING_NOT_WANTED_STATUSES = ("uploaded", "not_needed", "too_large")
+
 
 def normalize_direction(direction: Optional[str]) -> str:
     """Call type as compared everywhere: trimmed, lower-case, '' for None."""

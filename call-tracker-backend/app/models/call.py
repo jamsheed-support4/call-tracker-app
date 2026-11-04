@@ -21,7 +21,7 @@ class Call(Base):
     direction = Column(String)          # incoming / outgoing / missed / rejected
     started_at = Column(DateTime(timezone=True))
     duration_sec = Column(Integer, default=0)
-    recording_status = Column(String, default="pending")  # pending/uploaded/not_found/not_needed
+    recording_status = Column(String, default="pending")  # pending/uploaded/not_found/not_needed/too_large
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     device = relationship("Device", back_populates="calls")

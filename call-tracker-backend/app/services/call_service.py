@@ -20,7 +20,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
-from app.core.constants import IST, as_ist, is_no_recording_direction, is_no_recording_direction_sql
+from app.core.constants import (
+    IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+)
 from app.services.errors import Forbidden, NotFound, ValidationFailed
 from app.services.validation import canonical_uuid
 
@@ -50,9 +52,6 @@ MAX_BATCH_CALLS = 2000
 BATCH_TOO_LARGE = (
     f"Too many calls in one batch: send at most {MAX_BATCH_CALLS} per request"
 )
-
-# Stored statuses that mean "we still want this call's recording".
-NO_RECORDING_WANTED = ("uploaded", "not_needed")
 
 
 @dataclass
@@ -98,7 +97,8 @@ def receive_batch(
     "pending", i.e. its recording is wanted.
 
     need_recording is read from the stored rows after that, in batch order:
-    every sent call whose recording is still wanted (pending / not_found).
+    every sent call whose recording is still wanted (any status not in
+    RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
@@ -127,7 +127,7 @@ def receive_batch(
         cid for (cid,) in db.query(models.Call.client_call_id).filter(
             models.Call.device_id == device_id,
             models.Call.client_call_id.in_(client_ids),
-            models.Call.recording_status.notin_(NO_RECORDING_WANTED),
+            models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
         )
     }
     return BatchResult(

@@ -1,12 +1,17 @@
 """POST /recordings/upload, GET /recordings/pending, GET /admin/calls/{id}/recording.
 
 Storage is the in-memory FakeStorage from conftest (no real bucket)."""
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from app import models
+import pytest
+
+from app import models, storage
+from app.core import config
 from app.db.session import SessionLocal
-from app.services import audio_convert
+from app.services import recording_service
+from app.storage.local import LocalStorage
 from conftest import add_call, add_recording
 
 
@@ -77,46 +82,34 @@ def test_reupload_succeeds_when_old_file_delete_fails(api, agent, fake_storage, 
     assert f"Could not delete replaced recording {call_id}.mp3 from storage" in caplog.text
 
 
-def test_upload_amr_is_converted(api, agent, fake_storage, monkeypatch):
-    seen = {}
-
-    def fake_convert(data, ext):
-        seen["args"] = (data, ext)
-        return b"converted"
-
-    monkeypatch.setattr(audio_convert, "to_m4a", fake_convert)
+def test_upload_amr_is_converted(api, agent, fake_storage, fake_conversion):
+    seen = fake_conversion(b"converted")
     call_id = add_call(agent, client_call_id="c-1")
     res = upload(api, agent, "c-1", filename="rec.AMR", data=b"amr", content_type="audio/amr")
     assert res.json() == {"status": "uploaded", "size_bytes": 9}
-    assert seen["args"] == (b"amr", ".amr")
+    assert seen == [(b"amr", ".amr")]
     assert fake_storage.files == {f"{call_id}.m4a": (b"converted", "audio/mp4")}
     [rec] = recordings_for(call_id)
     assert rec.mime_type == "audio/mp4"
 
 
-def test_upload_converted_by_declared_type(api, agent, fake_storage, monkeypatch):
-    monkeypatch.setattr(audio_convert, "to_m4a", lambda data, ext: b"m4a")
+def test_upload_converted_by_declared_type(api, agent, fake_storage, fake_conversion):
+    fake_conversion(b"m4a")
     call_id = add_call(agent, client_call_id="c-1")
     upload(api, agent, "c-1", filename="blob", content_type="audio/3gpp")
     assert set(fake_storage.files) == {f"{call_id}.m4a"}
 
 
-def test_upload_conversion_failure_keeps_original(api, agent, fake_storage, monkeypatch):
-    def boom(data, ext):
-        raise RuntimeError("ffmpeg failed")
-
-    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+def test_upload_conversion_failure_keeps_original(api, agent, fake_storage, fake_conversion):
+    fake_conversion(RuntimeError("ffmpeg failed"))
     call_id = add_call(agent, client_call_id="c-1")
     res = upload(api, agent, "c-1", filename="rec.3gp", data=b"orig", content_type="audio/3gpp")
     assert res.json() == {"status": "uploaded", "size_bytes": 4}
     assert fake_storage.files == {f"{call_id}.3gp": (b"orig", "audio/3gpp")}
 
 
-def test_upload_conversion_failure_names_file_by_its_real_type(api, admin, agent, fake_storage, monkeypatch):
-    def boom(data, ext):
-        raise RuntimeError("ffmpeg failed")
-
-    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+def test_upload_conversion_failure_names_file_by_its_real_type(api, admin, agent, fake_storage, fake_conversion):
+    fake_conversion(RuntimeError("ffmpeg failed"))
     call_id = add_call(agent, client_call_id="c-1")
     # No usable extension: the declared type decides (was stored as .m4a).
     upload(api, agent, "c-1", filename="recording", data=b"amr", content_type="audio/amr")
@@ -274,7 +267,7 @@ def test_playback_storage_error_is_503(api, admin, agent, fake_storage, monkeypa
     def broken(key):
         raise ConnectionError("bucket unreachable")
 
-    monkeypatch.setattr(fake_storage, "get", broken)
+    monkeypatch.setattr(fake_storage, "open", broken)
     call_id = add_call(agent)
     add_recording(call_id, f"{call_id}.m4a")
     res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
@@ -286,3 +279,118 @@ def test_playback_malformed_call_id_is_422(api, admin):
     res = api.get("/admin/calls/not-a-uuid/recording", headers=admin.headers)
     assert res.status_code == 422
     assert res.json() == {"detail": "call_id must be a valid UUID"}
+
+
+# ---------- size limit ----------
+
+@pytest.fixture
+def limit(monkeypatch):
+    def set_limit(n):
+        monkeypatch.setattr(config.upload_settings, "max_upload_bytes", n)
+    return set_limit
+
+
+def test_over_limit_upload_is_413_marks_too_large_and_stores_nothing(api, agent, fake_storage, limit):
+    limit(2_000_000)
+    call_id = add_call(agent, client_call_id="big")
+    res = upload(api, agent, "big", data=b"x" * 2_000_001)
+    assert res.status_code == 413
+    assert res.json() == {"detail": "Recording too large (max 2 MB)"}
+    assert fake_storage.files == {}
+    assert recordings_for(call_id) == []
+    assert call_status(call_id) == "too_large"
+
+
+def test_default_limit_message_is_50_mb(api, agent, monkeypatch):
+    # Nothing is read for the check, so a fake size is enough: a file object
+    # that claims to be 50,000,001 bytes long when measured.
+    assert config.upload_settings.max_upload_bytes == 50_000_000
+    call_id = add_call(agent, client_call_id="big")
+    real = recording_service._sized_upload
+    monkeypatch.setattr(recording_service, "_sized_upload",
+                        lambda audio, limit, cleanup: (real(audio, limit, cleanup)[0], 50_000_001))
+    res = upload(api, agent, "big")
+    assert (res.status_code, res.json()) == (413, {"detail": "Recording too large (max 50 MB)"})
+    assert call_status(call_id) == "too_large"
+
+
+def test_over_limit_after_conversion_is_413(api, agent, fake_storage, fake_conversion, limit):
+    limit(10)
+    fake_conversion(b"y" * 11)
+    call_id = add_call(agent, client_call_id="c-1")
+    res = upload(api, agent, "c-1", filename="rec.amr", data=b"amr", content_type="audio/amr")
+    assert res.status_code == 413
+    assert res.json() == {"detail": "Recording too large (max 1e-05 MB)"}
+    assert fake_storage.files == {}
+    assert recordings_for(call_id) == []
+    assert call_status(call_id) == "too_large"
+
+
+def test_too_large_call_leaves_pending_and_need_recording(api, agent, limit):
+    limit(10)
+    now = datetime.now(timezone.utc)
+    started = (now - timedelta(hours=1)).isoformat()
+    batch = {"device_id": agent.device_id, "user_id": agent.id, "calls": [
+        {"client_call_id": "big", "direction": "outgoing", "started_at": started, "duration_sec": 30},
+        {"client_call_id": "ok", "direction": "outgoing", "started_at": started, "duration_sec": 30},
+    ]}
+    res = api.post("/calls/batch", headers=agent.headers, json=batch)
+    assert sorted(res.json()["need_recording"]) == ["big", "ok"]
+    assert sorted(p["client_call_id"] for p in api.get("/recordings/pending", headers=agent.headers).json()) \
+        == ["big", "ok"]
+
+    assert upload(api, agent, "big", data=b"x" * 11).status_code == 413
+
+    pending = api.get("/recordings/pending", headers=agent.headers).json()
+    assert [p["client_call_id"] for p in pending] == ["ok"]
+    # A resent batch doesn't ask for it either.
+    assert api.post("/calls/batch", headers=agent.headers, json=batch).json()["need_recording"] == ["ok"]
+
+
+def test_later_valid_upload_for_too_large_call_is_accepted(api, admin, agent, fake_storage, limit):
+    limit(10)
+    call_id = add_call(agent, client_call_id="c-1")
+    assert upload(api, agent, "c-1", data=b"x" * 11).status_code == 413
+    assert call_status(call_id) == "too_large"
+    res = upload(api, agent, "c-1", data=b"fits")
+    assert (res.status_code, res.json()) == (200, {"status": "uploaded", "size_bytes": 4})
+    assert call_status(call_id) == "uploaded"
+    assert api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers).content == b"fits"
+
+
+def test_too_large_shows_in_admin_call_list(api, admin, agent, limit):
+    limit(10)
+    call_id = add_call(agent, client_call_id="c-1")
+    upload(api, agent, "c-1", data=b"x" * 11)
+    calls = api.get("/admin/calls", headers=admin.headers).json()
+    rows = calls["items"]
+    [row] = [c for c in rows if c["id"] == call_id]
+    assert row["recording_status"] == "too_large"
+
+
+# ---------- streamed playback ----------
+
+def test_streamed_playback_returns_identical_bytes_and_length(api, admin, agent, fake_storage):
+    call_id = add_call(agent)
+    data = os.urandom(3 * recording_service.CHUNK_BYTES + 17)  # several chunks
+    add_recording(call_id, f"{call_id}.m4a", mime_type="audio/mp4")
+    fake_storage.files[f"{call_id}.m4a"] = (data, "audio/mp4")
+    res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
+    assert res.status_code == 200
+    assert res.content == data
+    assert res.headers["content-length"] == str(len(data))
+    assert res.headers["content-type"] == "audio/mp4"
+    assert "accept-ranges" not in res.headers
+    assert fake_storage.opened[0].closed
+
+
+def test_streamed_playback_from_local_disk(api, admin, agent, monkeypatch, tmp_path):
+    # The real LocalStorage backend, end to end: upload, then stream it back.
+    local = LocalStorage(str(tmp_path / "rec"))
+    monkeypatch.setattr(storage, "get_storage", lambda: local)
+    call_id = add_call(agent, client_call_id="disk")
+    data = os.urandom(recording_service.CHUNK_BYTES + 5)
+    assert upload(api, agent, "disk", filename="r.mp3", data=data, content_type="audio/mpeg").status_code == 200
+    res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
+    assert (res.content, res.headers["content-length"], res.headers["content-type"]) \
+        == (data, str(len(data)), "audio/mpeg")

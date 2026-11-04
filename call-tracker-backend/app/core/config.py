@@ -1,5 +1,6 @@
 from typing import Literal, Optional
 
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,3 +29,14 @@ class StorageSettings(BaseSettings):
 
 # Built at import, so a bad STORAGE_BACKEND stops the app at startup.
 storage_settings = StorageSettings()
+
+
+class UploadSettings(BaseSettings):
+    """Limits on what the phone may upload."""
+    # Largest recording accepted, in bytes, checked on the upload and again on
+    # the converted file. 50,000,000 stays under Supabase's 50 MB per-file limit.
+    max_upload_bytes: PositiveInt = 50_000_000
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+upload_settings = UploadSettings()

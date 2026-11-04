@@ -10,8 +10,11 @@ to be installed on the Render host.
 
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
+from typing import BinaryIO, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +33,7 @@ CONVERT_CONTENT_TYPES = {
 TARGET_EXTENSION = ".m4a"
 TARGET_CONTENT_TYPE = "audio/mp4"
 CONVERT_TIMEOUT_SEC = 60
+COPY_CHUNK_BYTES = 1024 * 1024
 
 # What we tell the browser for a stored key, so playback matches what's on disk.
 _CONTENT_TYPE_BY_EXTENSION = {
@@ -105,43 +109,41 @@ def playback_content_type(key: str | None, stored: str | None) -> str:
     return content_type_for(key, stored)
 
 
-def to_m4a(data: bytes, source_extension: str) -> bytes:
-    """Transcode audio bytes to M4A (AAC). Raises on any ffmpeg failure."""
+@contextmanager
+def converted_to_m4a(source: BinaryIO, source_extension: str) -> Iterator[str]:
+    """Transcode an audio file object to M4A (AAC); yields the converted file's path.
+
+    Works through temp files, never whole files in memory: `source` is copied
+    (from its current position, in chunks) into a private temp directory,
+    ffmpeg writes its output there, and the whole directory is removed on exit,
+    whether the conversion or the caller's own code succeeded or failed.
+    Raises on any ffmpeg failure (before yielding).
+    """
     import imageio_ffmpeg  # imported lazily so a missing binary can't break boot
 
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     # ffmpeg needs real files: AMR/3GP aren't reliably readable from a pipe, and
     # the MP4 muxer can't write to one at all.
     work_dir = tempfile.mkdtemp(prefix="rec-convert-")
-    source = os.path.join(work_dir, f"in{source_extension or '.amr'}")
-    target = os.path.join(work_dir, "out.m4a")
     try:
-        with open(source, "wb") as fh:
-            fh.write(data)
+        input_path = os.path.join(work_dir, f"in{source_extension or '.amr'}")
+        output_path = os.path.join(work_dir, "out.m4a")
+        with open(input_path, "wb") as fh:
+            shutil.copyfileobj(source, fh, COPY_CHUNK_BYTES)
         subprocess.run(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-y", "-i", source,
+                "-y", "-i", input_path,
                 "-vn", "-c:a", "aac", "-b:a", "64k", "-ac", "1",
                 "-movflags", "+faststart",
-                target,
+                output_path,
             ],
             check=True,
             capture_output=True,
             timeout=CONVERT_TIMEOUT_SEC,
         )
-        with open(target, "rb") as fh:
-            converted = fh.read()
-        if not converted:
+        if os.path.getsize(output_path) == 0:
             raise RuntimeError("ffmpeg produced an empty file")
-        return converted
+        yield output_path
     finally:
-        for path in (source, target):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        try:
-            os.rmdir(work_dir)
-        except OSError:
-            pass
+        shutil.rmtree(work_dir, ignore_errors=True)

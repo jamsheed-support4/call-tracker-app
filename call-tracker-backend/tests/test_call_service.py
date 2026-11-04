@@ -495,6 +495,7 @@ def test_resend_never_lowers_a_pending_call(db, make_agent):
 
 @pytest.mark.parametrize("status,wanted", [
     ("pending", True), ("not_found", True), ("uploaded", False), ("not_needed", False),
+    ("too_large", False),  # refused as over the size limit: never asked for again
 ])
 def test_need_recording_follows_stored_status(db, make_agent, status, wanted):
     a = make_agent()

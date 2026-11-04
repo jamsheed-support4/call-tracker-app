@@ -1,19 +1,23 @@
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
 from app import models
 from app.api.deps import get_current_user, get_db, require_admin
 from app.schemas.recordings import PendingRecordingOut
 from app.services import recording_service
-from app.services.errors import Forbidden, NotFound, ServiceError, Unavailable, ValidationFailed
+from app.services.errors import Forbidden, NotFound, ServiceError, TooLarge, Unavailable, ValidationFailed
 
 router = APIRouter()
 
-_STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403, Unavailable: 503}
+_STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403, Unavailable: 503, TooLarge: 413}
 
 
-@router.post("/recordings/upload")
+@router.post(
+    "/recordings/upload",
+    responses={413: {"description": "Recording over MAX_UPLOAD_BYTES; the call is marked too_large"}},
+)
 def upload_recording(
     device_id: str = Form(...),
     client_call_id: str = Form(...),
@@ -49,8 +53,18 @@ def get_recording(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
+    # Streamed from storage in chunks, never loaded whole. No Range support: the
+    # dashboard fetches the whole file into a blob and seeks in the browser.
     try:
-        audio = recording_service.get_recording_audio(db, call_id)
+        stream = recording_service.open_recording_stream(db, call_id)
     except ServiceError as e:
         raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
-    return Response(content=audio.data, media_type=audio.content_type)
+    return StreamingResponse(
+        stream.chunks(),
+        media_type=stream.content_type,
+        headers={"Content-Length": str(stream.size)},
+        # chunks() closes the stored file when it finishes or fails; this covers
+        # a stream that never started. (On a client disconnect the abandoned
+        # generator's cleanup closes it when it is garbage-collected.)
+        background=BackgroundTask(stream.close),
+    )

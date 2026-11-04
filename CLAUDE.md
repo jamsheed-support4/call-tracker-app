@@ -68,6 +68,12 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   stores only the storage key, never the audio. Playback streams via
   `GET /admin/calls/{id}/recording`. "Upload-once": the batch response's
   `need_recording` list tells the app which recordings are still missing.
+  Audio is streamed (upload, AMR conversion via temp files, playback), never
+  held whole in memory. Uploads over `MAX_UPLOAD_BYTES` (default 50,000,000,
+  under Supabase's 50 MB per-file limit), as sent or after conversion, get a
+  413 and the call is marked `too_large`: nothing is stored, and the call
+  drops out of `/recordings/pending` and `need_recording` so the phone stops
+  retrying (a later upload under the limit still succeeds).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
   body — tamper-proof. One device per user (reused on re-register).

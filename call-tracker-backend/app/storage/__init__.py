@@ -4,9 +4,9 @@ import os
 from functools import lru_cache
 
 from app.core.config import StorageSettings, storage_settings
-from app.storage.base import FileNotFound, StorageBackend, StoredFile
+from app.storage.base import FileNotFound, StorageBackend, StoredFile, StoredStream
 
-__all__ = ["FileNotFound", "StorageBackend", "StoredFile", "get_storage"]
+__all__ = ["FileNotFound", "StorageBackend", "StoredFile", "StoredStream", "get_storage"]
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -107,3 +107,40 @@ def test_unsafe_keys_are_rejected(store, tmp_path, key, op):
     # Nothing was written anywhere: not in the store, not next to it.
     assert os.listdir(store.root) == []
     assert os.listdir(tmp_path) == ["recordings"]
+
+
+def test_open_streams_with_size_and_type(store):
+    data = os.urandom(3000)
+    store.put("k.mp3", io.BytesIO(data), "audio/mpeg")
+    got = store.open("k.mp3")
+    try:
+        assert (got.size, got.content_type) == (3000, "audio/mpeg")
+        assert got.body.read(1000) + got.body.read() == data
+    finally:
+        got.body.close()
+
+
+def test_open_missing_is_file_not_found(store):
+    with pytest.raises(FileNotFound):
+        store.open("nope.m4a")
+
+
+def test_open_without_sidecar_is_octet_stream(store):
+    with open(os.path.join(store.root, "raw.m4a"), "wb") as f:
+        f.write(b"x")
+    got = store.open("raw.m4a")
+    got.body.close()
+    assert (got.size, got.content_type) == (1, "application/octet-stream")
+
+
+@pytest.mark.parametrize("key", ["../x", ".hidden", "a/b"])
+def test_open_rejects_unsafe_keys(store, key):
+    with pytest.raises(UnsafeKey):
+        store.open(key)
+
+
+def test_put_streams_from_current_position(store):
+    f = io.BytesIO(b"skip-keep")
+    f.seek(5)
+    store.put("k.m4a", f, "audio/mp4")
+    assert store.get("k.m4a").data == b"keep"

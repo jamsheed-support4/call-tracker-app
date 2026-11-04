@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from typing import BinaryIO
 
-from app.storage.base import FileNotFound, StorageBackend, StoredFile
+from app.storage.base import FileNotFound, StorageBackend, StoredFile, StoredStream
 
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
@@ -72,6 +72,13 @@ class LocalStorage(StorageBackend):
         type_bytes = (content_type or DEFAULT_CONTENT_TYPE).encode("utf-8")
         self._write_atomic(self._type_path(key), io.BytesIO(type_bytes))
 
+    def _content_type(self, key: str) -> str:
+        try:
+            with open(self._type_path(key), "rb") as f:
+                return f.read().decode("utf-8").strip() or DEFAULT_CONTENT_TYPE
+        except FileNotFoundError:
+            return DEFAULT_CONTENT_TYPE
+
     def get(self, key: str) -> StoredFile:
         path = self._path(key)
         try:
@@ -79,12 +86,20 @@ class LocalStorage(StorageBackend):
                 data = f.read()
         except FileNotFoundError:
             raise FileNotFound(key) from None
+        return StoredFile(data=data, content_type=self._content_type(key))
+
+    def open(self, key: str) -> StoredStream:
+        path = self._path(key)
         try:
-            with open(self._type_path(key), "rb") as f:
-                content_type = f.read().decode("utf-8").strip() or DEFAULT_CONTENT_TYPE
+            f = open(path, "rb")
         except FileNotFoundError:
-            content_type = DEFAULT_CONTENT_TYPE
-        return StoredFile(data=data, content_type=content_type)
+            raise FileNotFound(key) from None
+        try:
+            size = os.fstat(f.fileno()).st_size
+            return StoredStream(body=f, size=size, content_type=self._content_type(key))
+        except BaseException:
+            f.close()
+            raise
 
     def delete(self, key: str) -> None:
         for path in (self._path(key), self._type_path(key)):

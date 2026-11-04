@@ -7,7 +7,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from app.storage.base import FileNotFound, StorageBackend, StoredFile
+from app.storage.base import FileNotFound, StorageBackend, StoredFile, StoredStream
 
 # Error codes S3-compatible services use for a missing object.
 _NOT_FOUND_CODES = {"NoSuchKey", "NotFound", "404"}
@@ -58,19 +58,32 @@ class S3Storage(StorageBackend):
         return self._client
 
     def put(self, key: str, fileobj: BinaryIO, content_type: str) -> None:
-        self.client().put_object(
-            Bucket=self.bucket, Key=key, Body=fileobj.read(), ContentType=content_type,
+        # Streams the file in parts (multipart upload over boto3's 8 MB
+        # threshold) instead of holding it all in memory.
+        self.client().upload_fileobj(
+            fileobj, self.bucket, key, ExtraArgs={"ContentType": content_type},
         )
 
-    def get(self, key: str) -> StoredFile:
+    def _get_object(self, key: str) -> dict:
         try:
-            obj = self.client().get_object(Bucket=self.bucket, Key=key)
+            return self.client().get_object(Bucket=self.bucket, Key=key)
         except ClientError as e:
             if _is_not_found(e):
                 raise FileNotFound(key) from e
             raise
+
+    def get(self, key: str) -> StoredFile:
+        obj = self._get_object(key)
         return StoredFile(
             data=obj["Body"].read(),
+            content_type=obj.get("ContentType") or "application/octet-stream",
+        )
+
+    def open(self, key: str) -> StoredStream:
+        obj = self._get_object(key)
+        return StoredStream(
+            body=obj["Body"],  # botocore StreamingBody: read(n) streams from the network
+            size=obj["ContentLength"],
             content_type=obj.get("ContentType") or "application/octet-stream",
         )
 

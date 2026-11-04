@@ -6,7 +6,7 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
-from botocore.stub import Stubber
+from botocore.stub import ANY, Stubber
 
 from app.storage import FileNotFound
 from app.storage.s3 import S3Storage
@@ -27,12 +27,55 @@ def body(data):
     return StreamingBody(io.BytesIO(data), len(data))
 
 
-def test_put_sends_same_bucket_key_body_and_type(s3):
+class RecordingClient:
+    """Stands in for boto3's client: records upload_fileobj calls."""
+
+    def __init__(self):
+        self.uploads = []
+
+    def upload_fileobj(self, fileobj, bucket, key, ExtraArgs=None):
+        self.uploads.append((fileobj, bucket, key, ExtraArgs))
+
+
+def test_put_streams_the_file_object_with_bucket_key_and_type():
+    client = RecordingClient()
+    store = S3Storage(bucket="recordings", client=client)
+    f = io.BytesIO(b"audio")
+    store.put("abc.m4a", f, "audio/mp4")
+    # The file object itself goes to boto3 (which reads it in parts), not its bytes.
+    assert client.uploads == [(f, "recordings", "abc.m4a", {"ContentType": "audio/mp4"})]
+    assert f.tell() == 0
+
+
+def test_put_really_uploads_through_put_object(s3):
+    # A small file: boto3's transfer manager sends one put_object with our type.
     store, stub = s3
     stub.add_response("put_object", {}, {
-        "Bucket": "recordings", "Key": "abc.m4a", "Body": b"audio", "ContentType": "audio/mp4",
+        "Bucket": "recordings", "Key": "abc.m4a", "Body": ANY, "ContentType": "audio/mp4",
+        "ChecksumAlgorithm": ANY,
     })
     store.put("abc.m4a", io.BytesIO(b"audio"), "audio/mp4")
+
+
+def test_open_streams_body_with_size_and_type(s3):
+    store, stub = s3
+    stub.add_response(
+        "get_object",
+        {"Body": body(b"audio-data"), "ContentLength": 10, "ContentType": "audio/mpeg"},
+        {"Bucket": "recordings", "Key": "abc.mp3"},
+    )
+    got = store.open("abc.mp3")
+    assert (got.size, got.content_type) == (10, "audio/mpeg")
+    assert got.body.read(5) + got.body.read() == b"audio-data"
+    got.body.close()
+
+
+@pytest.mark.parametrize("code", ["NoSuchKey", "NotFound", "404"])
+def test_open_missing_object_is_file_not_found(s3, code):
+    store, stub = s3
+    stub.add_client_error("get_object", service_error_code=code, http_status_code=404)
+    with pytest.raises(FileNotFound):
+        store.open("k.m4a")
 
 
 def test_get_returns_bytes_and_content_type(s3):

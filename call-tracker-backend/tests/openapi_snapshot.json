@@ -1769,6 +1769,9 @@
             },
             "description": "Successful Response"
           },
+          "413": {
+            "description": "Recording over MAX_UPLOAD_BYTES; the call is marked too_large"
+          },
           "422": {
             "content": {
               "application/json": {

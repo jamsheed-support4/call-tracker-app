@@ -3,7 +3,11 @@ session (no HTTP). Storage is the in-memory FakeStorage from conftest. The API
 behaviour is pinned separately in test_recordings.py."""
 import ast
 import io
+import os
+import subprocess
+import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,11 +16,12 @@ import pytest
 from app import models
 from app.db.session import SessionLocal
 from app.services import audio_convert, recording_service
-from app.services.errors import Forbidden, NotFound, Unavailable, ValidationFailed
+from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable, ValidationFailed
 from app.services.recording_service import (
     CALL_NOT_FOUND, CALL_NOT_YOURS, FILE_MISSING, NO_RECORDING, STORAGE_UNAVAILABLE,
     PENDING_RECORDINGS_MAX, PENDING_RECORDINGS_WINDOW,
 )
+from app.storage import StoredStream
 from conftest import add_call, add_device, add_recording
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
@@ -134,36 +139,27 @@ def test_upload_malformed_device_id_is_validation_failed(db, make_agent):
     assert e.value.message == "device_id must be a valid UUID"
 
 
-def test_upload_amr_is_converted(db, make_agent, fake_storage, monkeypatch):
-    seen = {}
-
-    def fake_convert(data, ext):
-        seen["args"] = (data, ext)
-        return b"converted"
-
-    monkeypatch.setattr(audio_convert, "to_m4a", fake_convert)
+def test_upload_amr_is_converted(db, make_agent, fake_storage, fake_conversion):
+    seen = fake_conversion(b"converted")
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
     result = upload(db, a, "c1", b"amr", "rec.AMR", "audio/amr")
-    assert seen["args"] == (b"amr", ".amr")
+    assert seen == [(b"amr", ".amr")]
     assert result == recording_service.UploadResult(f"{call_id}.m4a", 9, "audio/mp4")
     assert fake_storage.files == {f"{call_id}.m4a": (b"converted", "audio/mp4")}
     assert recording_row(call_id).mime_type == "audio/mp4"
 
 
-def test_upload_converted_by_declared_type(db, make_agent, fake_storage, monkeypatch):
-    monkeypatch.setattr(audio_convert, "to_m4a", lambda data, ext: b"m4a")
+def test_upload_converted_by_declared_type(db, make_agent, fake_storage, fake_conversion):
+    fake_conversion(b"m4a")
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
     upload(db, a, "c1", b"3gp", "blob", "audio/3gpp")
     assert fake_storage.files == {f"{call_id}.m4a": (b"m4a", "audio/mp4")}
 
 
-def test_upload_conversion_failure_keeps_original(db, make_agent, fake_storage, monkeypatch, caplog):
-    def boom(data, ext):
-        raise RuntimeError("ffmpeg died")
-
-    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+def test_upload_conversion_failure_keeps_original(db, make_agent, fake_storage, fake_conversion, caplog):
+    fake_conversion(RuntimeError("ffmpeg died"))
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
     result = upload(db, a, "c1", b"amr-bytes", "rec.amr", "audio/amr")
@@ -182,12 +178,9 @@ def test_upload_conversion_failure_keeps_original(db, make_agent, fake_storage, 
     ("rec.awb", "application/octet-stream", ".awb", "audio/amr-wb"),  # was octet-stream
     ("rec.3gpp", "audio/3gpp", ".3gp", "audio/3gpp"),        # type's own extension
 ])
-def test_conversion_failure_stores_real_format(db, make_agent, fake_storage, monkeypatch,
+def test_conversion_failure_stores_real_format(db, make_agent, fake_storage, fake_conversion,
                                                filename, declared, key_ext, stored_type):
-    def boom(data, ext):
-        raise RuntimeError("ffmpeg died")
-
-    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+    fake_conversion(RuntimeError("ffmpeg died"))
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
     result = upload(db, a, "c1", b"orig", filename, declared)
@@ -381,3 +374,379 @@ def test_upload_then_read_back(db, make_agent):
     upload(db, a, "rt", b"RIFF", "r.wav", "audio/wav")
     audio = recording_service.get_recording_audio(db, call_id)
     assert (audio.data, audio.content_type, audio.format) == (b"RIFF", "audio/wav", "wav")
+
+
+# ---------- size limit ----------
+
+@pytest.fixture
+def limit(monkeypatch):
+    """Set MAX_UPLOAD_BYTES for one test."""
+    def set_limit(n):
+        monkeypatch.setattr(recording_service.config.upload_settings, "max_upload_bytes", n)
+    return set_limit
+
+
+class Unseekable(io.RawIOBase):
+    """A stream that can only be read forward, counting the bytes read."""
+
+    def __init__(self, data):
+        self._data = io.BytesIO(data)
+        self.read_bytes = 0
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        n = self._data.readinto(b)
+        self.read_bytes += n
+        return n
+
+
+def test_default_limit_is_50_mb_and_env_overrides(monkeypatch):
+    from app.core.config import UploadSettings
+    monkeypatch.delenv("MAX_UPLOAD_BYTES", raising=False)
+    assert UploadSettings(_env_file=None).max_upload_bytes == 50_000_000
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "1234")
+    assert UploadSettings(_env_file=None).max_upload_bytes == 1234
+
+
+def test_too_large_message_comes_from_the_limit():
+    assert recording_service.too_large_message(50_000_000) == "Recording too large (max 50 MB)"
+    assert recording_service.too_large_message(2_500_000) == "Recording too large (max 2.5 MB)"
+
+
+def test_over_limit_upload_is_refused_unread_and_marks_call(db, make_agent, fake_storage, limit):
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    file = io.BytesIO(b"x" * 11)
+    with pytest.raises(TooLarge) as e:
+        upload(db, a, "c1", file)
+    assert e.value.message == recording_service.too_large_message(10)
+    assert file.tell() == 0  # measured by seeking, never read
+    assert fake_storage.files == {}
+    assert recording_row(call_id) is None
+    assert status_of(call_id) == "too_large"
+
+
+def test_exactly_at_limit_is_accepted(db, make_agent, fake_storage, limit):
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    assert upload(db, a, "c1", b"x" * 10).size_bytes == 10
+    assert status_of(call_id) == "uploaded"
+
+
+def test_over_limit_bytes_are_refused(db, make_agent, fake_storage, limit):
+    limit(3)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(TooLarge):
+        upload(db, a, "c1", b"1234")
+    assert (fake_storage.files, status_of(call_id)) == ({}, "too_large")
+
+
+def test_unseekable_upload_stops_reading_past_the_limit(db, make_agent, fake_storage, limit, monkeypatch):
+    monkeypatch.setattr(recording_service, "CHUNK_BYTES", 4)
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    stream = Unseekable(b"x" * 1000)
+    with pytest.raises(TooLarge):
+        upload(db, a, "c1", stream)
+    assert stream.read_bytes == 12  # three 4-byte chunks, then it stopped
+    assert (fake_storage.files, status_of(call_id)) == ({}, "too_large")
+
+
+def test_unseekable_upload_under_limit_is_stored(db, make_agent, fake_storage, limit, monkeypatch):
+    monkeypatch.setattr(recording_service, "CHUNK_BYTES", 4)
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    assert upload(db, a, "c1", Unseekable(b"0123456789")).size_bytes == 10
+    assert fake_storage.files == {f"{call_id}.m4a": (b"0123456789", "audio/mp4")}
+
+
+def test_upload_reads_from_the_current_position(db, make_agent, fake_storage, limit):
+    limit(5)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    file = io.BytesIO(b"skip-12345")
+    file.seek(5)  # only the rest counts, and only the rest is stored
+    assert upload(db, a, "c1", file).size_bytes == 5
+    assert fake_storage.files[f"{call_id}.m4a"][0] == b"12345"
+
+
+def test_over_limit_after_conversion_is_refused(db, make_agent, fake_storage, fake_conversion, limit):
+    limit(10)
+    seen = fake_conversion(b"y" * 11)  # the M4A comes out bigger than the AMR went in
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(TooLarge) as e:
+        upload(db, a, "c1", b"amr", "rec.amr", "audio/amr")
+    assert e.value.message == recording_service.too_large_message(10)
+    assert seen == [(b"amr", ".amr")]
+    assert fake_storage.files == {}
+    assert recording_row(call_id) is None
+    assert status_of(call_id) == "too_large"
+
+
+def test_conversion_failure_on_a_file_under_limit_still_stores_original(
+        db, make_agent, fake_storage, fake_conversion, limit):
+    limit(10)
+    fake_conversion(RuntimeError("ffmpeg died"))
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    assert upload(db, a, "c1", b"0123456789", "rec.amr", "audio/amr").size_bytes == 10
+    # The original is stored in full, from its start, after ffmpeg read it.
+    assert fake_storage.files == {f"{call_id}.amr": (b"0123456789", "audio/amr")}
+
+
+def test_too_large_call_accepts_a_later_valid_upload(db, make_agent, fake_storage, limit):
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(TooLarge):
+        upload(db, a, "c1", b"x" * 11)
+    assert status_of(call_id) == "too_large"
+    assert upload(db, a, "c1", b"small").size_bytes == 5
+    assert status_of(call_id) == "uploaded"
+    assert recording_row(call_id).size_bytes == 5
+    assert fake_storage.files == {f"{call_id}.m4a": (b"small", "audio/mp4")}
+
+
+def test_oversized_replacement_keeps_existing_recording(db, make_agent, fake_storage, limit):
+    limit(10)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    upload(db, a, "c1", b"good", "a.mp3", "audio/mpeg")
+    with pytest.raises(TooLarge):
+        upload(db, a, "c1", b"x" * 11, "b.m4a", "audio/mp4")
+    assert status_of(call_id) == "uploaded"
+    assert recording_row(call_id).storage_key == f"{call_id}.mp3"
+    assert fake_storage.files == {f"{call_id}.mp3": (b"good", "audio/mpeg")}
+
+
+def test_pending_leaves_out_too_large(db, make_agent):
+    a = make_agent()
+    add_call(a, started_at=NOW - timedelta(hours=1), client_call_id="p")
+    add_call(a, started_at=NOW - timedelta(hours=1), status="too_large", client_call_id="x-big")
+    assert pending_ids(db, a) == ["p"]
+
+
+# ---------- conversion temp files (real ffmpeg) ----------
+
+def wav_bytes(seconds=0.5):
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * int(8000 * seconds))
+    return buf.getvalue()
+
+
+@pytest.fixture
+def temp_dir(tmp_path, monkeypatch):
+    """Point every tempfile call at an empty directory the test can inspect."""
+    d = tmp_path / "tmp"
+    d.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(d))
+    return d
+
+
+def test_conversion_cleans_up_after_success(temp_dir):
+    with audio_convert.converted_to_m4a(io.BytesIO(wav_bytes()), ".amr") as path:
+        assert os.path.dirname(os.path.dirname(path)) == str(temp_dir)
+        with open(path, "rb") as f:
+            assert f.read(12)[4:8] == b"ftyp"  # an MP4 container
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_conversion_cleans_up_when_ffmpeg_fails(temp_dir):
+    with pytest.raises(subprocess.CalledProcessError):
+        with audio_convert.converted_to_m4a(io.BytesIO(b"not audio at all"), ".amr"):
+            pass
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_conversion_cleans_up_when_the_caller_fails(temp_dir):
+    with pytest.raises(KeyError):
+        with audio_convert.converted_to_m4a(io.BytesIO(wav_bytes()), ".amr"):
+            raise KeyError("storage broke")
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_upload_with_real_conversion_leaves_no_temp_files(db, make_agent, fake_storage, temp_dir):
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    result = upload(db, a, "c1", wav_bytes(), "rec.amr", "audio/amr")
+    assert (result.storage_key, result.content_type) == (f"{call_id}.m4a", "audio/mp4")
+    assert result.size_bytes == len(fake_storage.files[f"{call_id}.m4a"][0]) > 0
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_upload_failed_conversion_leaves_no_temp_files(db, make_agent, fake_storage, temp_dir):
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    upload(db, a, "c1", b"garbage", "rec.amr", "audio/amr")
+    assert fake_storage.files == {f"{call_id}.amr": (b"garbage", "audio/amr")}
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_upload_storage_failure_after_conversion_leaves_no_temp_files(
+        db, make_agent, fake_storage, temp_dir, monkeypatch):
+    def broken(key, fileobj, content_type):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "put", broken)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(ConnectionError):
+        upload(db, a, "c1", wav_bytes(), "rec.amr", "audio/amr")
+    assert list(temp_dir.iterdir()) == []
+    assert status_of(call_id) == "pending"
+
+
+def test_too_large_after_real_conversion_leaves_no_temp_files(
+        db, make_agent, fake_storage, temp_dir, limit, monkeypatch):
+    data = wav_bytes(5)
+    limit(len(data))  # the upload itself fits
+    real = audio_convert.converted_to_m4a
+
+    @contextmanager
+    def bigger(source, ext):
+        # Real ffmpeg, then pad its output past the limit.
+        with real(source, ext) as path:
+            with open(path, "ab") as f:
+                f.write(b"\0" * (len(data) + 1))
+            yield path
+
+    monkeypatch.setattr(audio_convert, "converted_to_m4a", bigger)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(TooLarge):
+        upload(db, a, "c1", data, "rec.amr", "audio/amr")
+    assert list(temp_dir.iterdir()) == []
+    assert (fake_storage.files, status_of(call_id)) == ({}, "too_large")
+
+
+# ---------- streaming playback ----------
+
+def test_open_recording_stream_returns_identical_bytes_in_chunks(db, make_agent, fake_storage):
+    a = make_agent()
+    call_id = add_call(a)
+    data = os.urandom(2 * recording_service.CHUNK_BYTES + 123)
+    add_recording(call_id, f"{call_id}.m4a", mime_type="audio/mp4")
+    fake_storage.files[f"{call_id}.m4a"] = (data, "audio/mp4")
+    stream = recording_service.open_recording_stream(db, call_id)
+    assert (stream.size, stream.content_type, stream.filename) == (len(data), "audio/mp4", f"{call_id}.m4a")
+    chunks = list(stream.chunks())
+    assert [len(c) for c in chunks] == [recording_service.CHUNK_BYTES] * 2 + [123]
+    assert b"".join(chunks) == data
+    assert fake_storage.opened[0].closed
+
+
+def test_open_recording_stream_close_without_reading(db, make_agent, fake_storage):
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.m4a")
+    fake_storage.files[f"{call_id}.m4a"] = (b"data", "audio/mp4")
+    recording_service.open_recording_stream(db, call_id).close()
+    assert fake_storage.opened[0].closed
+
+
+def test_open_recording_stream_errors(db, make_agent, fake_storage, monkeypatch):
+    a = make_agent()
+    with pytest.raises(NotFound) as e:
+        recording_service.open_recording_stream(db, add_call(a))
+    assert e.value.message == NO_RECORDING
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.m4a")
+    with pytest.raises(NotFound) as e:
+        recording_service.open_recording_stream(db, call_id)
+    assert e.value.message == FILE_MISSING
+
+    def broken(key):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "open", broken)
+    with pytest.raises(Unavailable):
+        recording_service.open_recording_stream(db, call_id)
+    with pytest.raises(ValidationFailed):
+        recording_service.open_recording_stream(db, "not-a-uuid")
+
+
+def test_open_recording_stream_same_type_rule_as_get(db, make_agent, fake_storage):
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.wav", mime_type="application/octet-stream")
+    fake_storage.files[f"{call_id}.wav"] = (b"RIFF", "application/octet-stream")
+    assert recording_service.open_recording_stream(db, call_id).content_type \
+        == recording_service.get_recording_audio(db, call_id).content_type == "audio/wav"
+
+
+# ---------- download_recording_to_tempfile ----------
+
+def test_download_to_tempfile_and_cleanup(db, make_agent, fake_storage, temp_dir):
+    a = make_agent()
+    call_id = add_call(a)
+    data = os.urandom(recording_service.CHUNK_BYTES + 7)
+    add_recording(call_id, f"{call_id}.m4a", mime_type="audio/mp4")
+    fake_storage.files[f"{call_id}.m4a"] = (data, "audio/mp4")
+    with recording_service.download_recording_to_tempfile(db, call_id) as rec:
+        assert rec.path.endswith(".m4a") and os.path.dirname(rec.path) == str(temp_dir)
+        with open(rec.path, "rb") as f:
+            assert f.read() == data
+        assert (rec.size_bytes, rec.content_type, rec.format, rec.filename) \
+            == (len(data), "audio/mp4", "m4a", f"{call_id}.m4a")
+        assert fake_storage.opened[0].closed
+    assert not os.path.exists(rec.path)
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_download_to_tempfile_cleans_up_when_caller_fails(db, make_agent, fake_storage, temp_dir):
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.mp3")
+    fake_storage.files[f"{call_id}.mp3"] = (b"data", "audio/mpeg")
+    with pytest.raises(KeyError):
+        with recording_service.download_recording_to_tempfile(db, call_id):
+            raise KeyError("transcriber crashed")
+    assert list(temp_dir.iterdir()) == []
+
+
+def test_download_to_tempfile_broken_read_is_unavailable_and_leaves_nothing(
+        db, make_agent, fake_storage, temp_dir, monkeypatch, caplog):
+    class Breaks(io.BytesIO):
+        def read(self, n=-1):
+            if self.tell() > 0:
+                raise ConnectionError("connection reset")
+            return super().read(2)
+
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.m4a")
+    body = Breaks(b"abcdef")
+    monkeypatch.setattr(fake_storage, "open", lambda key: StoredStream(body, 6, "audio/mp4"))
+    with pytest.raises(Unavailable):
+        with recording_service.download_recording_to_tempfile(db, call_id):
+            pytest.fail("the block must not run")
+    assert list(temp_dir.iterdir()) == []
+    assert body.closed
+    assert "connection reset" in caplog.text
+
+
+def test_download_to_tempfile_errors(db, make_agent):
+    a = make_agent()
+    with pytest.raises(NotFound) as e:
+        with recording_service.download_recording_to_tempfile(db, add_call(a)):
+            pass
+    assert e.value.message == NO_RECORDING
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.m4a")
+    with pytest.raises(NotFound) as e:
+        with recording_service.download_recording_to_tempfile(db, call_id):
+            pass
+    assert e.value.message == FILE_MISSING
