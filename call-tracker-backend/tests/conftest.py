@@ -83,7 +83,8 @@ from app.core.constants import IST  # noqa: E402
 from app.core.security import create_token, hash_password  # noqa: E402
 from app.db.session import SessionLocal, engine  # noqa: E402
 from app.services import connect_code as connect_code_service  # noqa: E402
-from app.storage import storage  # noqa: E402
+from app import storage  # noqa: E402
+from app.storage import FileNotFound, StorageBackend, StoredFile  # noqa: E402
 
 PASSWORD = "correct-horse-1"
 
@@ -110,27 +111,32 @@ def clean_db():
     _reset_rate_limit()
 
 
-class FakeStorage:
-    """In-memory stand-in for the S3 bucket."""
+class FakeStorage(StorageBackend):
+    """In-memory storage backend."""
 
     def __init__(self):
         self.files: dict[str, tuple[bytes, str]] = {}  # key -> (data, content_type)
 
-    def upload_file(self, key, data, content_type="audio/mp4"):
-        self.files[key] = (data, content_type)
+    def put(self, key, fileobj, content_type):
+        self.files[key] = (fileobj.read(), content_type)
 
-    def download_file(self, key):
+    def get(self, key):
         if key not in self.files:
-            raise storage.FileNotFound(key)  # what the real one raises for NoSuchKey
-        return self.files[key][0]
+            raise FileNotFound(key)  # what the real backends raise for a missing file
+        return StoredFile(*self.files[key])
+
+    def delete(self, key):
+        self.files.pop(key, None)
+
+    def exists(self, key):
+        return key in self.files
 
 
 @pytest.fixture(autouse=True)
 def fake_storage(monkeypatch):
-    """Every test gets a fake bucket: no test can ever reach real storage."""
+    """Every test gets a fake storage backend: no test can ever reach real storage."""
     fake = FakeStorage()
-    monkeypatch.setattr(storage, "upload_file", fake.upload_file)
-    monkeypatch.setattr(storage, "download_file", fake.download_file)
+    monkeypatch.setattr(storage, "get_storage", lambda: fake)
     return fake
 
 

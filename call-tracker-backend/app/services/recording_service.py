@@ -3,9 +3,10 @@ phone asking which calls still need audio (/recordings/pending), and reading a
 call's audio back (/admin/calls/{id}/recording, and later a transcription worker).
 
 Takes a DB session and plain values (audio as bytes or a file-like object),
-never FastAPI types. Talks to storage only through app.storage.storage.
+never FastAPI types. Talks to storage only through app.storage.get_storage().
 Failures are raised as app.services.errors exceptions; the routes map them to HTTP.
 """
+import io
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,7 @@ from app.core.constants import is_no_recording_direction_sql
 from app.services import audio_convert
 from app.services.errors import Forbidden, NotFound, Unavailable
 from app.services.validation import canonical_uuid
-from app.storage import storage
+from app import storage
 
 CALL_NOT_FOUND = "Call not found"
 CALL_NOT_YOURS = "This call belongs to another user"
@@ -50,7 +51,9 @@ def upload_recording(
 
     `audio` is the file's bytes or a readable file object (read only after the
     call is found and found to be the user's). `filename` and `content_type`
-    are what the client declared. Re-uploading replaces the stored recording.
+    are what the client declared. Re-uploading replaces the stored recording;
+    if the new file has a different key (another extension), the old file is
+    deleted once the database points at the new one.
     Raises ValidationFailed (bad device_id), NotFound, Forbidden.
     """
     device_id = canonical_uuid(device_id, "device_id")
@@ -69,7 +72,7 @@ def upload_recording(
     if call.user_id != user_id:
         raise Forbidden(CALL_NOT_YOURS)
 
-    # Save the audio file to cloud storage (Supabase), named by call id.
+    # Save the audio file to storage, named by call id.
     # AMR/3GP recordings get transcoded to M4A first — browsers can't play them,
     # so the dashboard player would be dead for anything a recorder app like
     # Cube ACR produced. Every other format is stored exactly as it arrived.
@@ -93,10 +96,12 @@ def upload_recording(
             ext, stored_type = audio_convert.original_format(filename, content_type)
 
     stored_name = f"{call.id}{ext}"
-    storage.upload_file(stored_name, contents, stored_type)
+    store = storage.get_storage()
+    store.put(stored_name, io.BytesIO(contents), stored_type)
 
     # Record it in the DB (or update if it already exists).
     existing = db.query(models.Recording).filter(models.Recording.call_id == call.id).first()
+    old_key = existing.storage_key if existing else None
     if existing:
         existing.storage_key = stored_name
         existing.size_bytes = len(contents)
@@ -110,6 +115,15 @@ def upload_recording(
         ))
     call.recording_status = "uploaded"
     db.commit()
+
+    # Only now that the DB points at the new file is the old one unused.
+    # A failed delete leaves an orphan file, not a broken recording: log it
+    # and still report success.
+    if old_key and old_key != stored_name:
+        try:
+            store.delete(old_key)
+        except Exception:
+            logging.exception("Could not delete replaced recording %s from storage", old_key)
 
     return UploadResult(storage_key=stored_name, size_bytes=len(contents), content_type=stored_type)
 
@@ -171,7 +185,7 @@ def get_recording_audio(db: Session, call_id: str) -> RecordingAudio:
     if not rec:
         raise NotFound(NO_RECORDING)
     try:
-        data = storage.download_file(rec.storage_key)
+        data = storage.get_storage().get(rec.storage_key).data
     except storage.FileNotFound:
         raise NotFound(FILE_MISSING) from None
     except Exception:

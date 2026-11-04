@@ -208,7 +208,53 @@ def test_reupload_replaces_the_row(db, make_agent, fake_storage):
     s = SessionLocal()
     assert s.query(models.Recording).count() == 1
     s.close()
-    # The old object is left in the bucket (unchanged behaviour).
+    # The old file (other extension) is deleted after the commit.
+    assert fake_storage.files == {f"{call_id}.m4a": (b"22222", "audio/mp4")}
+
+
+def test_reupload_same_key_keeps_the_new_file(db, make_agent, fake_storage):
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    upload(db, a, "c1", b"111", "a.mp3", "audio/mpeg")
+    upload(db, a, "c1", b"22222", "b.mp3", "audio/mpeg")
+    assert fake_storage.files == {f"{call_id}.mp3": (b"22222", "audio/mpeg")}
+
+
+def test_reupload_deletes_old_file_only_after_commit(db, make_agent, fake_storage, monkeypatch):
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    upload(db, a, "c1", b"111", "a.mp3", "audio/mpeg")
+    seen = {}
+
+    def delete(key):
+        # The committed row, read from a separate session, already points at the new file.
+        s = SessionLocal()
+        seen["key_in_db"] = s.query(models.Recording).filter_by(call_id=call_id).one().storage_key
+        s.close()
+        seen["deleted"] = key
+        fake_storage.files.pop(key)
+
+    monkeypatch.setattr(fake_storage, "delete", delete)
+    upload(db, a, "c1", b"22222", "b.m4a", "audio/mp4")
+    assert seen == {"key_in_db": f"{call_id}.m4a", "deleted": f"{call_id}.mp3"}
+
+
+def test_reupload_failed_delete_is_logged_not_raised(db, make_agent, fake_storage, monkeypatch, caplog):
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    upload(db, a, "c1", b"111", "a.mp3", "audio/mpeg")
+
+    def broken(key):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "delete", broken)
+    result = upload(db, a, "c1", b"22222", "b.m4a", "audio/mp4")
+    assert result.storage_key == f"{call_id}.m4a"
+    assert recording_row(call_id).storage_key == f"{call_id}.m4a"
+    assert status_of(call_id) == "uploaded"
+    assert f"Could not delete replaced recording {call_id}.mp3 from storage" in caplog.text
+    assert "bucket unreachable" in caplog.text
+    # The old file stays behind as an orphan; the new one is stored.
     assert set(fake_storage.files) == {f"{call_id}.mp3", f"{call_id}.m4a"}
 
 
@@ -308,11 +354,11 @@ def test_get_recording_audio_file_missing(db, make_agent):
     assert e.value.message == FILE_MISSING
 
 
-def test_get_recording_audio_storage_error_is_unavailable(db, make_agent, monkeypatch, caplog):
+def test_get_recording_audio_storage_error_is_unavailable(db, make_agent, fake_storage, monkeypatch, caplog):
     def broken(key):
         raise ConnectionError("bucket unreachable")
 
-    monkeypatch.setattr(recording_service.storage, "download_file", broken)
+    monkeypatch.setattr(fake_storage, "get", broken)
     a = make_agent()
     call_id = add_call(a)
     add_recording(call_id, f"{call_id}.m4a")

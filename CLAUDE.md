@@ -28,8 +28,10 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - Storage: recordings live in **Supabase Storage** via its S3-compatible API
   (not on the server disk — the server disk is ephemeral). Config comes from
   env vars (`S3_ENDPOINT_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`,
-  `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`). The storage layer is in `storage.py`
-  and is intentionally swappable — moving to Cloudflare R2 later = change
+  `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`). The storage layer is `app/storage/`:
+  a `StorageBackend` interface (`S3Storage`, `LocalStorage`), picked by
+  `STORAGE_BACKEND` (`s3` default, `local` in docker-compose); services use only
+  `get_storage()`. It is intentionally swappable — moving to Cloudflare R2 later = change
   those env values only, no code change.
 - Frontend: Next.js + Tailwind. API base URL comes from
   `NEXT_PUBLIC_API_URL` (set on Vercel), falling back to localhost.
@@ -78,7 +80,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - The `/auth/login` logic, password hashing, and the `is_active` revocation
   check.
 - The sync logic, the watermark, and the `uq_device_call` duplicate-proofing.
-- Recording upload/storage and the swappable `storage.py` design.
+- Recording upload/storage and the swappable `app/storage/` design.
 - `/admin/calls`, `/admin/stats`, agent management endpoints and their
   `require_admin` protection.
 - The models' schema (`app/models/`) and existing Alembic migrations, unless

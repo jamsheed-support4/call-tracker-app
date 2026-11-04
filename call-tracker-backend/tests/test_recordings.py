@@ -57,8 +57,24 @@ def test_reupload_replaces_recording(api, agent, fake_storage):
     assert res.json() == {"status": "uploaded", "size_bytes": 5}
     [rec] = recordings_for(call_id)
     assert (rec.storage_key, rec.size_bytes, rec.mime_type) == (f"{call_id}.m4a", 5, "audio/mp4")
-    # The old object is left in the bucket.
-    assert set(fake_storage.files) == {f"{call_id}.mp3", f"{call_id}.m4a"}
+    # The old file (other extension) is deleted.
+    assert fake_storage.files == {f"{call_id}.m4a": (b"22222", "audio/mp4")}
+
+
+def test_reupload_succeeds_when_old_file_delete_fails(api, agent, fake_storage, monkeypatch, caplog):
+    call_id = add_call(agent, client_call_id="c-1")
+    upload(api, agent, "c-1", filename="a.mp3", data=b"111", content_type="audio/mpeg")
+
+    def broken(key):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "delete", broken)
+    res = upload(api, agent, "c-1", filename="b.m4a", data=b"22222", content_type="audio/mp4")
+    assert res.status_code == 200
+    assert res.json() == {"status": "uploaded", "size_bytes": 5}
+    [rec] = recordings_for(call_id)
+    assert rec.storage_key == f"{call_id}.m4a"
+    assert f"Could not delete replaced recording {call_id}.mp3 from storage" in caplog.text
 
 
 def test_upload_amr_is_converted(api, agent, fake_storage, monkeypatch):
@@ -254,13 +270,11 @@ def test_playback_file_missing_from_storage(api, admin, agent):
     assert res.json() == {"detail": "File missing"}
 
 
-def test_playback_storage_error_is_503(api, admin, agent, monkeypatch):
-    from app.storage import storage
-
+def test_playback_storage_error_is_503(api, admin, agent, fake_storage, monkeypatch):
     def broken(key):
         raise ConnectionError("bucket unreachable")
 
-    monkeypatch.setattr(storage, "download_file", broken)
+    monkeypatch.setattr(fake_storage, "get", broken)
     call_id = add_call(agent)
     add_recording(call_id, f"{call_id}.m4a")
     res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)

@@ -1,43 +1,41 @@
-"""app.storage.storage.download_file: a missing object is FileNotFound, every
-other storage failure is raised unchanged. Uses a stub S3 client, never a bucket."""
-import io
+"""Backend selection: STORAGE_BACKEND picks the backend; unset means S3."""
+import os
 
 import pytest
-from botocore.exceptions import ClientError
+from pydantic import ValidationError
 
-from app.storage import storage
-from app.storage.storage import download_file as real_download_file  # before conftest's fake
-
-
-class StubClient:
-    def __init__(self, error_code=None):
-        self.error_code = error_code
-
-    def get_object(self, Bucket, Key):
-        if self.error_code:
-            raise ClientError({"Error": {"Code": self.error_code, "Message": "x"}}, "GetObject")
-        return {"Body": io.BytesIO(b"audio")}
+from app.core.config import StorageSettings
+from app.storage import StorageBackend, build_storage
+from app.storage.local import LocalStorage
+from app.storage.s3 import S3Storage
 
 
-def use(monkeypatch, client):
-    monkeypatch.setattr(storage, "_client_", lambda: client)
+def settings(monkeypatch, **env):
+    for var in ("STORAGE_BACKEND", "LOCAL_STORAGE_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return StorageSettings(_env_file=None)
 
 
-def test_download_returns_bytes(monkeypatch):
-    use(monkeypatch, StubClient())
-    assert real_download_file("k.m4a") == b"audio"
+def test_default_is_s3(monkeypatch):
+    s = settings(monkeypatch)
+    assert s.storage_backend == "s3"
+    assert isinstance(build_storage(s), S3Storage)
 
 
-@pytest.mark.parametrize("code", ["NoSuchKey", "NotFound", "404"])
-def test_missing_object_is_file_not_found(monkeypatch, code):
-    use(monkeypatch, StubClient(code))
-    with pytest.raises(storage.FileNotFound):
-        real_download_file("k.m4a")
+def test_local(monkeypatch, tmp_path):
+    s = settings(monkeypatch, STORAGE_BACKEND="local", LOCAL_STORAGE_DIR=str(tmp_path / "rec"))
+    store = build_storage(s)
+    assert isinstance(store, LocalStorage)
+    assert store.root == os.path.abspath(tmp_path / "rec")
 
 
-@pytest.mark.parametrize("code", ["AccessDenied", "NoSuchBucket", "InternalError"])
-def test_other_errors_pass_through(monkeypatch, code):
-    use(monkeypatch, StubClient(code))
-    with pytest.raises(ClientError) as e:
-        real_download_file("k.m4a")
-    assert not isinstance(e.value, storage.FileNotFound)
+def test_unknown_backend_is_rejected(monkeypatch):
+    with pytest.raises(ValidationError):
+        settings(monkeypatch, STORAGE_BACKEND="ftp")
+
+
+def test_backends_implement_the_interface():
+    assert issubclass(S3Storage, StorageBackend)
+    assert issubclass(LocalStorage, StorageBackend)
