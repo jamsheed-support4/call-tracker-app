@@ -173,6 +173,31 @@ def test_upload_conversion_failure_keeps_original(db, make_agent, fake_storage, 
     assert "Recording conversion failed" in caplog.text
 
 
+@pytest.mark.parametrize("filename, declared, key_ext, stored_type", [
+    ("recording", "audio/amr", ".amr", "audio/amr"),        # was .m4a + audio/amr
+    (None, "audio/amr-wb", ".awb", "audio/amr-wb"),
+    ("rec.m4a", "audio/3gpp", ".3gp", "audio/3gpp"),         # declared type wins
+    ("rec.amr", "video/3gpp2; codecs=x", ".3g2", "video/3gpp2"),
+    ("rec.amr", None, ".amr", "audio/amr"),                  # was .amr + None-derived type
+    ("rec.awb", "application/octet-stream", ".awb", "audio/amr-wb"),  # was octet-stream
+    ("rec.3gpp", "audio/3gpp", ".3gp", "audio/3gpp"),        # type's own extension
+])
+def test_conversion_failure_stores_real_format(db, make_agent, fake_storage, monkeypatch,
+                                               filename, declared, key_ext, stored_type):
+    def boom(data, ext):
+        raise RuntimeError("ffmpeg died")
+
+    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    result = upload(db, a, "c1", b"orig", filename, declared)
+    assert (result.storage_key, result.content_type) == (f"{call_id}{key_ext}", stored_type)
+    assert fake_storage.files == {f"{call_id}{key_ext}": (b"orig", stored_type)}
+    rec = recording_row(call_id)
+    assert (rec.storage_key, rec.mime_type) == (f"{call_id}{key_ext}", stored_type)
+    assert recording_service.get_recording_audio(db, call_id).content_type == stored_type
+
+
 def test_reupload_replaces_the_row(db, make_agent, fake_storage):
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
@@ -241,11 +266,20 @@ def test_get_recording_audio_present(db, make_agent, fake_storage):
     a = make_agent()
     call_id = add_call(a)
     add_recording(call_id, f"{call_id}.m4a", mime_type="audio/amr")
-    fake_storage.files[f"{call_id}.m4a"] = (b"m4a-data", "audio/mp4")
+    fake_storage.files[f"{call_id}.m4a"] = (b"amr-data", "audio/amr")
     audio = recording_service.get_recording_audio(db, call_id)
-    # Extension wins over the stored mime_type.
+    # The stored mime_type wins over the extension; existing rows are read as they are.
     assert audio == recording_service.RecordingAudio(
-        b"m4a-data", "audio/mp4", "m4a", f"{call_id}.m4a")
+        b"amr-data", "audio/amr", "m4a", f"{call_id}.m4a")
+
+
+@pytest.mark.parametrize("mime", [None, "", "application/octet-stream"])
+def test_get_recording_audio_unusable_stored_mime_uses_extension(db, make_agent, fake_storage, mime):
+    a = make_agent()
+    call_id = add_call(a)
+    add_recording(call_id, f"{call_id}.wav", mime_type=mime)
+    fake_storage.files[f"{call_id}.wav"] = (b"RIFF", "audio/wav")
+    assert recording_service.get_recording_audio(db, call_id).content_type == "audio/wav"
 
 
 def test_get_recording_audio_unknown_extension_uses_stored_mime(db, make_agent, fake_storage):

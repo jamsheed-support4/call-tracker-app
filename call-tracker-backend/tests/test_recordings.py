@@ -96,6 +96,21 @@ def test_upload_conversion_failure_keeps_original(api, agent, fake_storage, monk
     assert fake_storage.files == {f"{call_id}.3gp": (b"orig", "audio/3gpp")}
 
 
+def test_upload_conversion_failure_names_file_by_its_real_type(api, admin, agent, fake_storage, monkeypatch):
+    def boom(data, ext):
+        raise RuntimeError("ffmpeg failed")
+
+    monkeypatch.setattr(audio_convert, "to_m4a", boom)
+    call_id = add_call(agent, client_call_id="c-1")
+    # No usable extension: the declared type decides (was stored as .m4a).
+    upload(api, agent, "c-1", filename="recording", data=b"amr", content_type="audio/amr")
+    assert fake_storage.files == {f"{call_id}.amr": (b"amr", "audio/amr")}
+    [rec] = recordings_for(call_id)
+    assert (rec.storage_key, rec.mime_type) == (f"{call_id}.amr", "audio/amr")
+    res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
+    assert (res.content, res.headers["content-type"]) == (b"amr", "audio/amr")
+
+
 def test_upload_without_extension_defaults_to_m4a_key(api, agent, fake_storage):
     call_id = add_call(agent, client_call_id="c-1")
     upload(api, agent, "c-1", filename="recording", content_type="application/octet-stream")
@@ -191,12 +206,21 @@ def test_pending_empty(api, agent):
 def test_playback(api, admin, agent, fake_storage):
     call_id = add_call(agent)
     add_recording(call_id, f"{call_id}.m4a", mime_type="audio/amr")
-    fake_storage.files[f"{call_id}.m4a"] = (b"m4a-data", "audio/mp4")
+    fake_storage.files[f"{call_id}.m4a"] = (b"amr-data", "audio/amr")
     res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
     assert res.status_code == 200
-    assert res.content == b"m4a-data"
-    # Extension wins over the stored mime_type.
-    assert res.headers["content-type"] == "audio/mp4"
+    assert res.content == b"amr-data"
+    # The stored mime_type wins over the extension.
+    assert res.headers["content-type"] == "audio/amr"
+
+
+def test_playback_unusable_stored_mime_uses_extension(api, admin, agent, fake_storage):
+    for mime in (None, "application/octet-stream"):
+        call_id = add_call(agent)
+        add_recording(call_id, f"{call_id}.mp3", mime_type=mime)
+        fake_storage.files[f"{call_id}.mp3"] = (b"d", "audio/mpeg")
+        res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
+        assert res.headers["content-type"] == "audio/mpeg"
 
 
 def test_playback_unknown_extension_uses_stored_mime(api, admin, agent, fake_storage):

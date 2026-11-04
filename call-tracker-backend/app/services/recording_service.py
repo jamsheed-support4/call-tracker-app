@@ -85,8 +85,11 @@ def upload_recording(
             stored_type = audio_convert.TARGET_CONTENT_TYPE
         except Exception:
             # Never lose a recording: keep the original so it can still be
-            # downloaded, even though the browser player won't handle it.
+            # downloaded, even though the browser player won't handle it. Name
+            # and type it as what it really is (AMR/3GP), not as the M4A it
+            # would have become.
             logging.exception("Recording conversion failed for call %s; storing original", call.id)
+            ext, stored_type = audio_convert.original_format(filename, content_type)
 
     stored_name = f"{call.id}{ext}"
     storage.upload_file(stored_name, contents, stored_type)
@@ -171,9 +174,8 @@ def get_recording_audio(db: Session, call_id: str) -> RecordingAudio:
         raise NotFound(FILE_MISSING)
     return RecordingAudio(
         data=data,
-        # The stored key's extension is the truth about what the bytes are; a row's
-        # mime_type may predate conversion or have come from a sloppy client.
-        content_type=audio_convert.content_type_for(rec.storage_key, rec.mime_type),
+        # The type recorded at upload; the key's extension only when that is unusable.
+        content_type=audio_convert.playback_content_type(rec.storage_key, rec.mime_type),
         format=audio_convert.extension_of(rec.storage_key).lstrip("."),
         filename=rec.storage_key,
     )

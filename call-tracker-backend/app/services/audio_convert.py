@@ -45,6 +45,18 @@ _CONTENT_TYPE_BY_EXTENSION = {
     ".awb": "audio/amr-wb",
     ".3gp": "audio/3gpp",
     ".3gpp": "audio/3gpp",
+    ".3g2": "audio/3gpp2",
+}
+
+# The file extension for each convertible type, for storing an upload we
+# couldn't convert under a name that says what it really is.
+_EXTENSION_BY_CONTENT_TYPE = {
+    "audio/amr": ".amr",
+    "audio/amr-wb": ".awb",
+    "audio/3gpp": ".3gp",
+    "video/3gpp": ".3gp",
+    "audio/3gpp2": ".3g2",
+    "video/3gpp2": ".3g2",
 }
 
 
@@ -58,12 +70,39 @@ def content_type_for(key: str | None, fallback: str | None = None) -> str:
     return known or fallback or TARGET_CONTENT_TYPE
 
 
+def _base_type(content_type: str | None) -> str:
+    return (content_type or "").split(";")[0].strip().lower()
+
+
 def needs_conversion(filename: str | None, content_type: str | None) -> bool:
     if extension_of(filename) in CONVERT_EXTENSIONS:
         return True
     # Some uploads arrive with a useless filename, so trust the declared type too.
-    base_type = (content_type or "").split(";")[0].strip().lower()
-    return base_type in CONVERT_CONTENT_TYPES
+    return _base_type(content_type) in CONVERT_CONTENT_TYPES
+
+
+def original_format(filename: str | None, content_type: str | None) -> tuple[str, str]:
+    """(extension, content type) for storing an upload that needed conversion
+    but couldn't be converted, so its name and type match its real format.
+
+    The declared content type wins; the filename's extension is used when the
+    type says nothing (missing or generic). Only meaningful when
+    needs_conversion() is true for the same arguments.
+    """
+    base_type = _base_type(content_type)
+    if base_type in _EXTENSION_BY_CONTENT_TYPE:
+        return _EXTENSION_BY_CONTENT_TYPE[base_type], base_type
+    ext = extension_of(filename)
+    return ext, _CONTENT_TYPE_BY_EXTENSION.get(ext) or content_type or TARGET_CONTENT_TYPE
+
+
+def playback_content_type(key: str | None, stored: str | None) -> str:
+    """What to tell the player: the recording's stored type, unless it is
+    missing or not an audio/video type (older rows kept whatever the client
+    sent, e.g. application/octet-stream) — then the stored key's extension."""
+    if _base_type(stored).startswith(("audio/", "video/")):
+        return stored
+    return content_type_for(key, stored)
 
 
 def to_m4a(data: bytes, source_extension: str) -> bytes:
