@@ -1,6 +1,6 @@
 """Missed-call callback report: did the agent call the customer back, and how fast?
 
-Pure logic, no DB or HTTP, so it can be tested directly. main.py fetches the
+Pure logic, no DB or HTTP, so it can be tested directly. stats_service fetches the
 calls and hands them to build_cases() / summarise().
 
 Rules:

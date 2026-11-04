@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import models
-from app.api.routes.admin_health import recording_badge, sync_badge
+from app.services.health_service import recording_badge, sync_badge
 from app.core.constants import IST
 from app.db.session import SessionLocal
 from conftest import add_call, add_device
