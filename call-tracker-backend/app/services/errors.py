@@ -22,6 +22,11 @@ class ValidationFailed(ServiceError):
     """The input is well-formed but breaks a rule (e.g. password too short)."""
 
 
+class WrongPassword(ValidationFailed):
+    """A password the caller had to prove they know was wrong (e.g. the current
+    password on change-password). Routes may throttle these."""
+
+
 class Forbidden(ServiceError):
     """The thing exists but belongs to someone else (e.g. another agent's device)."""
 

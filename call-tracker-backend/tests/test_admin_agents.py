@@ -6,7 +6,7 @@ import pytest
 
 from app import models
 from app.db.session import SessionLocal
-from app.core.security import verify_password
+from app.core.security import create_token, verify_password
 from conftest import PASSWORD, add_call, add_device, bearer, legacy_agent_token
 
 AGENT_KEYS = {"id", "name", "email", "role", "is_active", "call_count", "connect_code"}
@@ -401,6 +401,55 @@ def test_change_password_exactly_72_bytes(api, admin):
     new = "é" * 36  # 72 bytes
     assert change(api, admin, PASSWORD, new).json() == {"ok": True}
     assert login(api, "admin@test.local", new).status_code == 200
+
+
+# ---------- change-password throttle (per admin) ----------
+
+TOO_MANY = {"detail": "Too many failed attempts. Please try again in a few minutes."}
+
+
+def test_sixth_wrong_current_password_is_429_even_when_right(api, admin):
+    for _ in range(5):
+        assert change(api, admin, "wrong-current", "brand-new-pass").status_code == 400
+    res = change(api, admin, PASSWORD, "brand-new-pass")
+    assert res.status_code == 429
+    assert res.json() == TOO_MANY
+    assert 0 < int(res.headers["retry-after"]) <= 15 * 60
+    assert login(api, "admin@test.local", PASSWORD).status_code == 200  # unchanged
+
+
+def test_change_password_success_clears_failures(api, admin):
+    for _ in range(4):
+        change(api, admin, "wrong-current", "brand-new-pass")
+    assert change(api, admin, PASSWORD, "brand-new-pass").status_code == 200
+    for _ in range(4):
+        assert change(api, admin, "wrong-current", "another-pass").status_code == 400
+    assert change(api, admin, "brand-new-pass", "another-pass").status_code == 200
+
+
+def test_only_wrong_current_passwords_count(api, admin):
+    for new in ["short"] * 3 + ["x" * 73] * 3 + [PASSWORD] * 3:
+        assert change(api, admin, PASSWORD, new).status_code == 400
+    assert change(api, admin, PASSWORD, "brand-new-pass").status_code == 200
+
+
+def test_change_password_throttle_is_per_admin(api, admin, make_user):
+    other = make_user(role="admin")
+    other.headers = bearer(create_token(user_id=other.id, role="admin"))
+    for _ in range(5):
+        change(api, admin, "wrong-current", "brand-new-pass")
+    assert change(api, admin, PASSWORD, "brand-new-pass").status_code == 429
+    assert change(api, other, PASSWORD, "brand-new-pass").status_code == 200
+
+
+def test_change_password_throttle_is_separate_from_login(api, admin):
+    for _ in range(5):
+        change(api, admin, "wrong-current", "brand-new-pass")
+    assert login(api, "admin@test.local", PASSWORD).status_code == 200
+    for _ in range(5):
+        login(api, "admin@test.local", "wrong-password")
+    assert change(api, admin, PASSWORD, "brand-new-pass").status_code == 429  # still its own block
+    assert login(api, "admin@test.local", PASSWORD).status_code == 429
 
 
 def test_change_password_missing_fields_is_422(api, admin):

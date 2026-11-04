@@ -19,7 +19,7 @@ from app.core.constants import MAX_PASSWORD_BYTES, MIN_PASSWORD_LENGTH
 from app.core.security import (
     TOKEN_EXPIRE_HOURS, create_token, dummy_verify_password, hash_password, verify_password,
 )
-from app.services.errors import Unauthorized, ValidationFailed
+from app.services.errors import Unauthorized, ValidationFailed, WrongPassword
 from app.services.user_email import normalize_email
 
 # One message for every failed login, so the response never reveals which
@@ -79,12 +79,12 @@ def password_too_long(password: str) -> bool:
 
 
 def change_password(db: Session, user: models.User, current_password: str, new_password: str) -> None:
-    """Change the user's own password. Raises ValidationFailed for a wrong
-    current password, a new one that is too short or too long (over 72 bytes),
+    """Change the user's own password. Raises WrongPassword (a ValidationFailed)
+    for a wrong current password, and ValidationFailed for a new one that is too short or too long (over 72 bytes),
     or one equal to the current one (checked in that order). Existing tokens
     stay valid. Commits."""
     if not verify_password(current_password, user.password_hash):
-        raise ValidationFailed(WRONG_CURRENT_PASSWORD)
+        raise WrongPassword(WRONG_CURRENT_PASSWORD)
     if len(new_password) < MIN_PASSWORD_LENGTH:
         raise ValidationFailed(NEW_PASSWORD_TOO_SHORT)
     if password_too_long(new_password):

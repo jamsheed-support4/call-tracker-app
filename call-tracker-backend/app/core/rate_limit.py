@@ -1,7 +1,9 @@
 """In-memory throttle for failed logins, keyed by client IP.
 
 After MAX_FAILURES failed attempts within WINDOW, the IP is blocked for COOLDOWN.
-A successful login clears the IP's record. State is per-process: it resets on
+A successful login clears the IP's record. Any string works as a key: login
+and connect use the IP; /admin/change-password uses change_password_key(user_id),
+whose prefix keeps it apart from every IP. State is per-process: it resets on
 restart and isn't shared across instances — fine for slowing brute force.
 """
 import threading
@@ -31,6 +33,11 @@ def client_ip(request: Request) -> str:
         if last:
             return last
     return request.client.host if request.client else "unknown"
+
+
+def change_password_key(user_id: str) -> str:
+    """Throttle key for one admin's failed current-password attempts."""
+    return f"change-password:{user_id}"
 
 
 def _prune(now: float) -> None:

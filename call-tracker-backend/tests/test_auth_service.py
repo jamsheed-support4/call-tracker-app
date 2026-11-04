@@ -18,7 +18,7 @@ from app.services.auth_service import (
     INVALID_CREDENTIALS, INVALID_TOKEN, NEW_PASSWORD_SAME, NEW_PASSWORD_TOO_SHORT,
     PASSWORD_TOO_LONG, WRONG_CURRENT_PASSWORD,
 )
-from app.services.errors import Unauthorized, ValidationFailed
+from app.services.errors import Unauthorized, ValidationFailed, WrongPassword
 from conftest import PASSWORD, set_active
 
 
@@ -203,6 +203,17 @@ def test_change_password_rules(db, make_user, current, new, message):
         auth_service.change_password(db, user, current, new)
     assert e.value.message == message
     assert stored_hash(user.id) == before
+
+
+def test_wrong_current_password_is_a_wrong_password_error(db, make_user):
+    # The route throttles WrongPassword only; the other rules are plain ValidationFailed.
+    user = admin_row(db, make_user)
+    with pytest.raises(WrongPassword):
+        auth_service.change_password(db, user, "wrong-password", "brand-new-pass")
+    for new in ("short", "x" * 73, PASSWORD):
+        with pytest.raises(ValidationFailed) as e:
+            auth_service.change_password(db, user, PASSWORD, new)
+        assert not isinstance(e.value, WrongPassword)
 
 
 @pytest.mark.parametrize("new", ["x" * 72, "é" * 36, "€" * 24])  # each exactly 72 bytes
