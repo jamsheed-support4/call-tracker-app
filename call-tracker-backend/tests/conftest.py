@@ -29,6 +29,15 @@ if not _test_url:
         returncode=2,
     )
 
+# Set before anything from app/ is imported: env vars win over .env, so the
+# app's settings can only ever see the test database.
+os.environ["DATABASE_URL"] = _test_url
+os.environ["SECRET_KEY"] = "test-secret-key"
+
+from app.core.config import normalize_database_url  # noqa: E402
+
+# Same driver normalisation the app applies (postgres:// -> postgresql+psycopg2://).
+_test_url = normalize_database_url(_test_url)
 _target = make_url(_test_url)
 if _target.host not in LOCAL_HOSTS:
     pytest.exit(
@@ -50,11 +59,6 @@ with _admin.connect() as conn:
     conn.execute(text(f'DROP DATABASE IF EXISTS "{_target.database}" WITH (FORCE)'))
     conn.execute(text(f'CREATE DATABASE "{_target.database}"'))
 _admin.dispose()
-
-# Env vars win over .env in pydantic-settings, so the app now uses the test DB.
-# Set unconditionally so a prod value in the shell or .env can never leak in.
-os.environ["DATABASE_URL"] = _test_url
-os.environ["SECRET_KEY"] = "test-secret-key"
 
 # Build the schema exactly as production gets it: alembic upgrade head.
 from alembic import command  # noqa: E402

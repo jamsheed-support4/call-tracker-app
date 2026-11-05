@@ -1,13 +1,35 @@
 from typing import Literal, Optional
 
-from pydantic import PositiveInt
+from pydantic import PositiveInt, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The only Postgres driver we install. SQLAlchemy 2.1 maps a bare
+# "postgresql://" to psycopg (v3), which isn't installed, so name it explicitly.
+POSTGRES_DRIVER_SCHEME = "postgresql+psycopg2"
+
+
+def normalize_database_url(url: str) -> str:
+    """postgres:// and postgresql:// (no driver) -> postgresql+psycopg2://.
+
+    URLs that already name a driver (postgresql+xxx://) and non-Postgres URLs
+    are returned unchanged. Only the scheme is touched, so credentials, host
+    and query string stay byte-for-byte the same.
+    """
+    scheme, sep, rest = url.partition("://")
+    if sep and scheme.lower() in ("postgres", "postgresql"):
+        return f"{POSTGRES_DRIVER_SCHEME}://{rest}"
+    return url
 
 
 class Settings(BaseSettings):
     database_url: str
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_database_url(cls, v: str) -> str:
+        return normalize_database_url(v)
 
 settings = Settings()
 
