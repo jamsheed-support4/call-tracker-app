@@ -14,7 +14,7 @@ router = APIRouter()
 def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     # Throttle gate: too many recent failures from this IP -> 429 before any lookup.
     ip = rate_limit.client_ip(request)
-    wait = rate_limit.retry_after(ip)
+    wait = rate_limit.login.retry_after(ip)
     if wait:
         raise HTTPException(
             status_code=429,
@@ -24,9 +24,9 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
     try:
         result = auth_service.login(db, form.username, form.password)
     except Unauthorized as e:
-        rate_limit.record_failure(ip)
+        rate_limit.login.record_failure(ip)
         raise HTTPException(status_code=401, detail=e.message) from e
-    rate_limit.reset(ip)
+    rate_limit.login.reset(ip)
     user = result.user
     return {
         "access_token": result.access_token,

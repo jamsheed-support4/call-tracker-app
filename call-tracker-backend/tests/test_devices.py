@@ -99,9 +99,9 @@ def test_connect_disabled_agent_same_error_as_unknown(api, make_user):
     assert res.json() == INVALID
 
 
-def test_connect_rate_limited_after_five_failures(api, make_user):
+def test_connect_rate_limited_after_twenty_failures(api, make_user):
     a = make_user(role="agent")
-    for _ in range(5):
+    for _ in range(20):
         assert connect(api, "DIAL-2222-3333-4444").status_code == 401
     res = connect(api, a.connect_code)  # even the right code
     assert res.status_code == 429
@@ -109,10 +109,17 @@ def test_connect_rate_limited_after_five_failures(api, make_user):
     assert res.headers["Retry-After"] == "900"
 
 
+def test_connect_not_limited_before_twenty_failures(api, make_user):
+    a = make_user(role="agent")
+    for _ in range(19):
+        assert connect(api, "DIAL-2222-3333-4444").status_code == 401
+    assert connect(api, a.connect_code).status_code == 200
+
+
 def test_disabled_agent_attempts_count_toward_throttle(api, make_user):
     off = make_user(role="agent", is_active=False)
     on = make_user(role="agent")
-    for _ in range(5):
+    for _ in range(20):
         connect(api, off.connect_code)
     assert connect(api, on.connect_code).status_code == 429
 

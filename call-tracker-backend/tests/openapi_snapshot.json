@@ -1644,7 +1644,7 @@
     },
     "/devices/connect": {
       "post": {
-        "description": "Pair a phone using the agent's connect code \u2014 no email or password needed.\n\nPublic, like /auth/login: the code IS the credential, so this is rate-limited\nper IP and every failure returns the same generic error (an unknown code and a\ndisabled agent must be indistinguishable, or the endpoint would confirm which\ncodes exist).",
+        "description": "Pair a phone using the agent's connect code \u2014 no email or password needed.\n\nPublic, like /auth/login: the code IS the credential, so this is rate-limited\nper IP, in its own bucket (20 failures per 15 minutes, separate from login's).\nEvery failure returns the same generic error (an unknown code and a disabled\nagent must be indistinguishable, or the endpoint would confirm which codes\nexist).",
         "operationId": "connect_device_devices_connect_post",
         "requestBody": {
           "content": {

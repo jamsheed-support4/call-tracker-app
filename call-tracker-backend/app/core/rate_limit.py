@@ -1,25 +1,26 @@
-"""In-memory throttle for failed logins, keyed by client IP.
+"""In-memory throttles for failed attempts, keyed by client IP (or another key).
 
-After MAX_FAILURES failed attempts within WINDOW, the IP is blocked for COOLDOWN.
-A successful login clears the IP's record. Any string works as a key: login
-and connect use the IP; /admin/change-password uses change_password_key(user_id),
-whose prefix keeps it apart from every IP. State is per-process: it resets on
-restart and isn't shared across instances — fine for slowing brute force.
+Each Limiter is its own bucket: after `max_failures` failed attempts within
+`window`, the key is blocked for `cooldown`. A success clears the key's record.
+
+- `login`: /auth/login, 5 failures per IP per 15 minutes. /admin/change-password
+  also uses this bucket, under change_password_key(user_id), whose prefix keeps
+  it apart from every IP.
+- `connect`: /devices/connect, 20 failures per IP per 15 minutes. Separate from
+  login, so a phone mistyping its connect code can't lock an office IP out of
+  the dashboard (and the other way round).
+
+Any string works as a key. State is per-process: it resets on restart and
+isn't shared across instances — fine for slowing brute force.
 """
 import threading
 import time
 
 from fastapi import Request
 
-MAX_FAILURES = 5
 WINDOW = 15 * 60    # seconds in which failures are counted
-COOLDOWN = 15 * 60  # seconds an IP stays blocked
+COOLDOWN = 15 * 60  # seconds a key stays blocked
 PRUNE_EVERY = 60    # seconds between sweeps of stale entries
-
-_lock = threading.Lock()
-_failures: dict[str, list[float]] = {}  # ip -> timestamps of recent failures
-_blocked_until: dict[str, float] = {}   # ip -> unblock time
-_last_prune = 0.0
 
 
 def client_ip(request: Request) -> str:
@@ -36,49 +37,67 @@ def client_ip(request: Request) -> str:
 
 
 def change_password_key(user_id: str) -> str:
-    """Throttle key for one admin's failed current-password attempts."""
+    """Throttle key (in the login bucket) for one admin's failed current-password attempts."""
     return f"change-password:{user_id}"
 
 
-def _prune(now: float) -> None:
-    # Caller holds _lock. Drops expired blocks and IPs with no recent failures.
-    global _last_prune
-    if now - _last_prune < PRUNE_EVERY:
-        return
-    _last_prune = now
-    for ip in [ip for ip, until in _blocked_until.items() if until <= now]:
-        del _blocked_until[ip]
-    for ip in list(_failures):
-        recent = [t for t in _failures[ip] if now - t < WINDOW]
-        if recent:
-            _failures[ip] = recent
-        else:
-            del _failures[ip]
+class Limiter:
+    def __init__(self, max_failures: int, window: float = WINDOW, cooldown: float = COOLDOWN):
+        self.max_failures = max_failures
+        self.window = window
+        self.cooldown = cooldown
+        self._lock = threading.Lock()
+        self._failures: dict[str, list[float]] = {}  # key -> timestamps of recent failures
+        self._blocked_until: dict[str, float] = {}   # key -> unblock time
+        self._last_prune = 0.0
+
+    def _prune(self, now: float) -> None:
+        # Caller holds _lock. Drops expired blocks and keys with no recent failures.
+        if now - self._last_prune < PRUNE_EVERY:
+            return
+        self._last_prune = now
+        for key in [k for k, until in self._blocked_until.items() if until <= now]:
+            del self._blocked_until[key]
+        for key in list(self._failures):
+            recent = [t for t in self._failures[key] if now - t < self.window]
+            if recent:
+                self._failures[key] = recent
+            else:
+                del self._failures[key]
+
+    def retry_after(self, key: str) -> int:
+        """Seconds until this key may try again; 0 if it isn't blocked."""
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            until = self._blocked_until.get(key, 0.0)
+            return max(0, int(until - now + 0.999)) if until > now else 0
+
+    def record_failure(self, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            recent = [t for t in self._failures.get(key, []) if now - t < self.window]
+            recent.append(now)
+            if len(recent) >= self.max_failures:
+                self._blocked_until[key] = now + self.cooldown
+                self._failures.pop(key, None)
+            else:
+                self._failures[key] = recent
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+            self._blocked_until.pop(key, None)
+
+    def clear(self) -> None:
+        """Forget every key (tests)."""
+        with self._lock:
+            self._failures.clear()
+            self._blocked_until.clear()
 
 
-def retry_after(ip: str) -> int:
-    """Seconds until this IP may try again; 0 if it isn't blocked."""
-    now = time.monotonic()
-    with _lock:
-        _prune(now)
-        until = _blocked_until.get(ip, 0.0)
-        return max(0, int(until - now + 0.999)) if until > now else 0
+login = Limiter(max_failures=5)
+connect = Limiter(max_failures=20)
 
-
-def record_failure(ip: str) -> None:
-    now = time.monotonic()
-    with _lock:
-        _prune(now)
-        recent = [t for t in _failures.get(ip, []) if now - t < WINDOW]
-        recent.append(now)
-        if len(recent) >= MAX_FAILURES:
-            _blocked_until[ip] = now + COOLDOWN
-            _failures.pop(ip, None)
-        else:
-            _failures[ip] = recent
-
-
-def reset(ip: str) -> None:
-    with _lock:
-        _failures.pop(ip, None)
-        _blocked_until.pop(ip, None)
+ALL = (login, connect)

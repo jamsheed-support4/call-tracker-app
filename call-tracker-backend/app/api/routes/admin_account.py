@@ -25,7 +25,7 @@ def change_password(
     # token can't be used to guess the password: 429 before any check once
     # blocked. Only a successful change clears the count.
     key = rate_limit.change_password_key(admin.id)
-    wait = rate_limit.retry_after(key)
+    wait = rate_limit.login.retry_after(key)
     if wait:
         raise HTTPException(
             status_code=429,
@@ -35,9 +35,9 @@ def change_password(
     try:
         auth_service.change_password(db, admin, data.current_password, data.new_password)
     except WrongPassword as e:
-        rate_limit.record_failure(key)
+        rate_limit.login.record_failure(key)
         raise HTTPException(status_code=400, detail=e.message) from e
     except ValidationFailed as e:
         raise HTTPException(status_code=400, detail=e.message) from e
-    rate_limit.reset(key)
+    rate_limit.login.reset(key)
     return {"ok": True}

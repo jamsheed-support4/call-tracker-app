@@ -96,9 +96,8 @@ def _wipe_db():
 
 
 def _reset_rate_limit():
-    with rate_limit._lock:
-        rate_limit._failures.clear()
-        rate_limit._blocked_until.clear()
+    for limiter in rate_limit.ALL:
+        limiter.clear()
 
 
 @pytest.fixture

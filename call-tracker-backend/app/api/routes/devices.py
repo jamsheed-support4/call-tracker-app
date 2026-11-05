@@ -29,12 +29,13 @@ def connect_device(
     """Pair a phone using the agent's connect code — no email or password needed.
 
     Public, like /auth/login: the code IS the credential, so this is rate-limited
-    per IP and every failure returns the same generic error (an unknown code and a
-    disabled agent must be indistinguishable, or the endpoint would confirm which
-    codes exist).
+    per IP, in its own bucket (20 failures per 15 minutes, separate from login's).
+    Every failure returns the same generic error (an unknown code and a disabled
+    agent must be indistinguishable, or the endpoint would confirm which codes
+    exist).
     """
     ip = rate_limit.client_ip(request)
-    wait = rate_limit.retry_after(ip)
+    wait = rate_limit.connect.retry_after(ip)
     if wait:
         raise HTTPException(
             status_code=429,
@@ -46,10 +47,10 @@ def connect_device(
     try:
         pairing = device_service.connect_device(db, data.connect_code, **device.model_dump())
     except Unauthorized as e:
-        rate_limit.record_failure(ip)
+        rate_limit.connect.record_failure(ip)
         raise HTTPException(status_code=401, detail=e.message) from e
 
-    rate_limit.reset(ip)
+    rate_limit.connect.reset(ip)
     agent = pairing.agent
     return {
         "access_token": pairing.access_token,

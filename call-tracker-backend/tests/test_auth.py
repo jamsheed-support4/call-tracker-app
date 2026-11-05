@@ -184,7 +184,7 @@ def test_spoofed_leading_x_forwarded_for_entries_do_not_bypass_throttle(api, adm
 
 def test_spoofed_entries_do_not_bypass_connect_throttle(api, make_user):
     a = make_user(role="agent")
-    for i in range(5):
+    for i in range(20):
         api.post("/devices/connect", json={"connect_code": "DIAL-2222-3333-4444"},
                  headers={"X-Forwarded-For": f"9.9.9.{i}, 203.0.113.7"})
     res = api.post("/devices/connect", json={"connect_code": a.connect_code},
@@ -192,11 +192,19 @@ def test_spoofed_entries_do_not_bypass_connect_throttle(api, make_user):
     assert res.status_code == 429
 
 
-def test_throttle_shared_with_connect_code(api, admin):
-    # Failed connect codes and failed logins count against the same IP budget.
-    for _ in range(5):
+def test_connect_failures_do_not_block_login(api, admin):
+    # /devices/connect has its own bucket: 20 bad codes leave login untouched.
+    for _ in range(20):
         api.post("/devices/connect", json={"connect_code": "DIAL-XXXX-XXXX-XXXX"})
+    assert login(api, "admin@test.local", PASSWORD).status_code == 200
+
+
+def test_login_failures_do_not_block_connect(api, admin, make_user):
+    a = make_user(role="agent")
+    for _ in range(5):
+        login(api, "admin@test.local", "wrong")
     assert login(api, "admin@test.local", PASSWORD).status_code == 429
+    assert api.post("/devices/connect", json={"connect_code": a.connect_code}).status_code == 200
 
 
 # ---------- the auth gate ----------
