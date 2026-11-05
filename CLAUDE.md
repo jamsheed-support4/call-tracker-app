@@ -115,6 +115,12 @@ that way.
   Tests: `TEST_DATABASE_URL=postgresql+psycopg2://dialync:dialync@localhost:5433/call_tracker_test pytest`
   (the test DB is dropped, recreated and migrated with `alembic upgrade head`
   every run).
+- Smoke test against a deployed backend (staging): from `call-tracker-backend`,
+  `python scripts/smoke_test.py --base-url https://<backend> --admin-email <admin>`
+  (prompts for the password; add `--test-too-large` for the 413 path). Covers
+  login, pairing, sync + dedupe, a real S3 upload/playback and re-pairing. It
+  leaves a `smoke-*@smoke-test.invalid` agent with calls behind, so don't point
+  it at production.
 - Frontend: from `frontend`, `npm run dev` (http://localhost:3000).
 - Deploys are automatic on `git push` (Render for backend, Vercel for
   frontend).
