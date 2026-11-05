@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from app import models
 from app.db.session import SessionLocal
+from conftest import add_call
 
 STARTED = datetime(2026, 2, 1, 10, 0, tzinfo=timezone.utc)
 
@@ -116,6 +117,41 @@ def test_case_and_padding_of_no_recording_directions(api, agent):
     assert {(r.direction, r.duration_sec, r.recording_status) for r in stored(user_id=agent.id)} == {
         ("Missed", 0, "not_needed"), (" rejected ", 0, "not_needed"), ("BLOCKED", 0, "not_needed"),
     }
+
+
+def test_voicemail_other_and_unknown_directions_need_no_recording(api, agent):
+    sent = [call("v1", "voicemail", 30), call("o1", "Other", 30), call("u1", "answered_elsewhere", 30),
+            call("e1", "", 30), call("k1", " Incoming ", 30)]
+    res = batch(api, agent, sent)
+    assert res.json() == {"received": 5, "need_recording": ["k1"]}
+    # Not ring time: the duration is kept, only the recording is not wanted.
+    assert {(r.client_call_id, r.duration_sec, r.recording_status) for r in stored(user_id=agent.id)} == {
+        ("v1", 30, "not_needed"), ("o1", 30, "not_needed"), ("u1", 30, "not_needed"),
+        ("e1", 30, "not_needed"), ("k1", 30, "pending"),
+    }
+
+
+def test_resent_voicemail_gains_duration_but_stays_not_needed(api, agent):
+    batch(api, agent, [call("v", "voicemail", 0), call("o", "outgoing", 0)])
+    res = batch(api, agent, [call("v", "voicemail", 25), call("o", "outgoing", 25)])
+    assert res.json()["need_recording"] == ["o"]
+    assert {(r.client_call_id, r.duration_sec, r.recording_status) for r in stored(user_id=agent.id)} == {
+        ("v", 25, "not_needed"), ("o", 25, "pending"),
+    }
+
+
+def test_resend_does_not_overwrite_stored_voicemail_duration(api, agent):
+    batch(api, agent, [call("v", "voicemail", 40)])
+    batch(api, agent, [call("v", "voicemail", 10)])
+    [row] = stored(client_call_id="v")
+    assert (row.duration_sec, row.recording_status) == (40, "not_needed")
+
+
+def test_old_pending_voicemail_row_is_not_in_need_recording(api, agent):
+    # A row stored "pending" before the rule (as in production data).
+    add_call(agent, "voicemail", duration=30, status="pending", client_call_id="old-v")
+    res = batch(api, agent, [call("old-v", "voicemail", 30)])
+    assert res.json()["need_recording"] == []
 
 
 def test_missing_fields_is_422(api, agent):

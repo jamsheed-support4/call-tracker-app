@@ -80,6 +80,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import main as app_main  # noqa: E402
 from app import models  # noqa: E402
 from app.core import rate_limit  # noqa: E402
+from app.core.constants import needs_recording  # noqa: E402
 from app.core.constants import IST  # noqa: E402
 from app.core.security import create_token, hash_password  # noqa: E402
 from app.db.session import SessionLocal, engine  # noqa: E402
@@ -277,7 +278,7 @@ def add_call(agent, direction="outgoing", started_at=None, duration=60,
         direction=direction,
         started_at=started_at or datetime.now(timezone.utc) - timedelta(hours=2),
         duration_sec=duration,
-        recording_status=status or ("pending" if duration > 0 else "not_needed"),
+        recording_status=status or ("pending" if duration > 0 and needs_recording(direction) else "not_needed"),
     )
     if created_at is not None:
         call.created_at = created_at

@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
-from sqlalchemy import Integer, String, column, func, or_, update, values
+from sqlalchemy import Integer, String, case, column, func, or_, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
 from app.core.constants import (
     IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+    needs_recording, needs_recording_sql,
 )
 from app.services.errors import Forbidden, NotFound, ValidationFailed
 from app.services.validation import canonical_uuid
@@ -74,7 +75,8 @@ def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
         "direction": call["direction"],
         "started_at": call["started_at"],
         "duration_sec": duration,
-        "recording_status": "pending" if duration > 0 else "not_needed",
+        # Only incoming/outgoing calls with talk time have audio to ask for.
+        "recording_status": "pending" if duration > 0 and needs_recording(call["direction"]) else "not_needed",
     }
 
 
@@ -93,12 +95,12 @@ def receive_batch(
     Safe to resend: a call this device already sent (same client_call_id) is
     not stored again and keeps its first version (uq_device_call + ON CONFLICT
     DO NOTHING), with one exception: a stored call that had no talk time
-    ("not_needed") and is resent with talk time gets that duration and becomes
-    "pending", i.e. its recording is wanted.
+    ("not_needed", duration 0) and is resent with talk time gets that duration,
+    and becomes "pending" (its recording is wanted) if it is incoming/outgoing.
 
     need_recording is read from the stored rows after that, in batch order:
-    every sent call whose recording is still wanted (any status not in
-    RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
+    every sent incoming/outgoing call whose recording is still wanted (any
+    status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
@@ -128,6 +130,7 @@ def receive_batch(
             models.Call.device_id == device_id,
             models.Call.client_call_id.in_(client_ids),
             models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
+            needs_recording_sql(models.Call.direction),
         )
     }
     return BatchResult(
@@ -137,9 +140,10 @@ def receive_batch(
 
 
 def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:
-    """Stored "not_needed" calls that this batch resends with talk time: take
-    the new duration and mark them "pending". Nothing else about the stored
-    call changes, and a call stored as missed/rejected/blocked never does."""
+    """Stored "not_needed" calls with no talk time that this batch resends with
+    talk time: take the new duration, and mark them "pending" if they are
+    incoming/outgoing (other types stay "not_needed"). Nothing else about the
+    stored call changes, and a call stored as missed/rejected/blocked never does."""
     longest: dict[str, int] = {}  # a call sent twice in one batch: its longest duration
     for r in rows:
         if r["duration_sec"] > 0:
@@ -156,9 +160,15 @@ def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:
             models.Call.device_id == device_id,
             models.Call.client_call_id == resent.c.client_call_id,
             models.Call.recording_status == "not_needed",
+            func.coalesce(models.Call.duration_sec, 0) == 0,
             ~is_no_recording_direction_sql(models.Call.direction),
         )
-        .values(duration_sec=resent.c.duration_sec, recording_status="pending")
+        .values(
+            duration_sec=resent.c.duration_sec,
+            recording_status=case(
+                (needs_recording_sql(models.Call.direction), "pending"), else_="not_needed",
+            ),
+        )
     )
 
 

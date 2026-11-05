@@ -8,7 +8,8 @@ from sqlalchemy import case, func
 # Call types that never have a conversation, so never a recording. Some phones
 # log ring time as the duration of a missed call; it must not count as talk time.
 NO_RECORDING_DIRECTIONS = ("missed", "rejected", "blocked")
-# Only these can be "answered" (and so expected to have a recording).
+# Only these can be "answered", and only these are expected to have a recording
+# (see needs_recording): every other type, known or not, is not_needed.
 ANSWERED_DIRECTIONS = ("incoming", "outgoing")
 
 # Stored recording_status values that mean "don't ask the phone for this
@@ -29,6 +30,19 @@ def is_no_recording_direction(direction: Optional[str]) -> bool:
 def is_no_recording_direction_sql(column):
     """The same rule as is_no_recording_direction(), as a SQL condition."""
     return func.lower(func.trim(column)).in_(NO_RECORDING_DIRECTIONS)
+
+
+def needs_recording(direction: Optional[str]) -> bool:
+    """Whether a call of this type can have a recording worth asking for: only
+    incoming and outgoing. Missed, rejected, blocked, voicemail, other, and any
+    unknown or empty direction never are (stored as not_needed, never listed
+    in /recordings/pending or need_recording)."""
+    return normalize_direction(direction) in ANSWERED_DIRECTIONS
+
+
+def needs_recording_sql(column):
+    """The same rule as needs_recording(), as a SQL condition (NULL is false)."""
+    return func.coalesce(func.lower(func.trim(column)), "").in_(ANSWERED_DIRECTIONS)
 
 
 def talk_seconds_sql(direction, duration):

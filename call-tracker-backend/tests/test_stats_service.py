@@ -392,3 +392,20 @@ def test_top_caller_tie_same_name_goes_to_lowest_agent_id(db, make_agent):
     highest = max(twins, key=lambda a: uuid.UUID(a.id))
     add_call(highest, "outgoing", day(3), 10)
     assert call_totals(db, now=NOW).top_caller == TopCaller(highest.id, "Asha", 3)
+
+
+@pytest.mark.parametrize("direction,expected", [
+    ("incoming", True), (" Outgoing ", True), ("missed", False), ("rejected", False),
+    ("blocked", False), ("voicemail", False), ("Other", False), ("answered_elsewhere", False),
+    ("", False), (None, False),
+])
+def test_needs_recording_python_and_sql_agree(clean_db, direction, expected):
+    from sqlalchemy import String, literal, select
+
+    from app.core.constants import needs_recording, needs_recording_sql
+    from app.db.session import engine
+
+    with engine.connect() as conn:
+        got = conn.execute(select(needs_recording_sql(literal(direction, String)))).scalar()
+    assert got is expected
+    assert needs_recording(direction) is expected

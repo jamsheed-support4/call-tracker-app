@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.core import config
-from app.core.constants import RECORDING_NOT_WANTED_STATUSES, is_no_recording_direction_sql
+from app.core.constants import RECORDING_NOT_WANTED_STATUSES, needs_recording_sql
 from app.services import audio_convert
 from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable
 from app.services.validation import canonical_uuid
@@ -234,7 +234,8 @@ PENDING_RECORDINGS_MAX = 500
 def pending_recordings(
     db: Session, user_id: str, now: Optional[datetime] = None,
 ) -> list[models.Call]:
-    """The user's recent talk-time calls with no stored audio, newest first.
+    """The user's recent incoming/outgoing talk-time calls with no stored
+    audio, newest first.
 
     Only calls from the last PENDING_RECORDINGS_WINDOW, at most
     PENDING_RECORDINGS_MAX of them. Calls marked too_large are left out, so the
@@ -247,8 +248,9 @@ def pending_recordings(
         .filter(
             models.Call.user_id == user_id,
             models.Call.duration_sec > 0,
-            # Missed/rejected/blocked never have audio, whatever duration was stored.
-            ~is_no_recording_direction_sql(models.Call.direction),
+            # Only incoming/outgoing calls have audio, whatever duration was stored
+            # (also covers rows stored "pending" before that rule).
+            needs_recording_sql(models.Call.direction),
             or_(
                 models.Call.recording_status.is_(None),
                 models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
