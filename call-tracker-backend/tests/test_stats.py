@@ -8,6 +8,7 @@ from app import models
 from app.services.health_service import recording_badge, sync_badge
 from app.core.constants import IST
 from app.db.session import SessionLocal
+from app.services import stats_service
 from conftest import add_call, add_device
 
 
@@ -35,21 +36,38 @@ def test_stats_empty_and_agents_without_calls(api, admin, new_agent):
 
 # ---------- /admin/stats/summary ----------
 
-def ist_day(days_ago, hour=10, minute=0):
-    d = datetime.now(IST).date() - timedelta(days=days_ago)
+def ist_day(days_ago, hour=10, minute=0, now=None):
+    d = (now or datetime.now(IST)).astimezone(IST).date() - timedelta(days=days_ago)
     return datetime(d.year, d.month, d.day, hour, minute, tzinfo=IST)
 
 
-def test_summary_known_dataset(api, admin, new_agent):
+# A fixed clock late in the IST day, so "today" calls at 9-11am are always in
+# the past (the summary never counts calls after now).
+FIXED_NOW = datetime(2026, 3, 15, 23, 30, tzinfo=IST)
+
+
+@pytest.fixture
+def fixed_clock(monkeypatch):
+    real = stats_service.summary
+    monkeypatch.setattr(stats_service, "summary", lambda db, **kw: real(db, **{"now": FIXED_NOW, **kw}))
+    return FIXED_NOW
+
+
+def test_summary_known_dataset(api, admin, new_agent, fixed_clock):
     asha, binu = new_agent(name="Asha"), new_agent(name="Binu")
-    add_call(asha, "outgoing", ist_day(0, 10), 100)
-    add_call(asha, "missed", ist_day(0, 11), 0)
-    add_call(asha, "incoming", ist_day(2, 10), 50)
-    add_call(asha, "outgoing", ist_day(20, 10), 30)    # counted in totals, outside the trend
-    add_call(binu, "Missed", ist_day(0, 9), 0)          # missed, any case
-    add_call(binu, " rejected ", ist_day(1, 10), 0)     # rejected counts as missed
-    add_call(binu, "outgoing", ist_day(13, 0, 0), 0)    # first trend day, at midnight IST
-    add_call(binu, "outgoing", ist_day(14, 23, 59), 0)  # the day before the trend
+
+    def day(days_ago, hour=10, minute=0):
+        return ist_day(days_ago, hour, minute, now=fixed_clock)
+
+    add_call(asha, "outgoing", day(0, 10), 100)
+    add_call(asha, "missed", day(0, 11), 0)
+    add_call(asha, "incoming", day(2, 10), 50)
+    add_call(asha, "outgoing", day(20, 10), 30)    # counted in totals, outside the trend
+    add_call(binu, "Missed", day(0, 9), 0)          # missed, any case
+    add_call(binu, " rejected ", day(1, 10), 0)     # rejected counts as missed
+    add_call(binu, "outgoing", day(13, 0, 0), 0)    # first trend day, at midnight IST
+    add_call(binu, "outgoing", day(14, 23, 59), 0)  # the day before the trend
+    add_call(binu, "outgoing", fixed_clock + timedelta(minutes=1), 0)  # after now: never counted
 
     body = get(api, admin, "/admin/stats/summary")
     assert set(body) == {"total_calls", "top_caller", "avg_duration_seconds", "missed_calls",
@@ -63,7 +81,7 @@ def test_summary_known_dataset(api, admin, new_agent):
 
     daily = body["daily_counts"]
     assert len(daily) == 14
-    assert [d["date"] for d in daily] == [ist_day(13 - i).date().isoformat() for i in range(14)]
+    assert [d["date"] for d in daily] == [day(13 - i).date().isoformat() for i in range(14)]
     expected = [0] * 14
     expected[13], expected[12], expected[11], expected[0] = 3, 1, 1, 1
     assert [d["count"] for d in daily] == expected
