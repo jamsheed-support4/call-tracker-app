@@ -603,10 +603,27 @@ def test_upload_storage_failure_after_conversion_leaves_no_temp_files(
     monkeypatch.setattr(fake_storage, "put", broken)
     a = make_agent()
     call_id = add_call(a, client_call_id="c1")
-    with pytest.raises(ConnectionError):
+    with pytest.raises(Unavailable) as e:
         upload(db, a, "c1", wav_bytes(), "rec.amr", "audio/amr")
+    assert e.value.message == STORAGE_UNAVAILABLE
     assert list(temp_dir.iterdir()) == []
     assert status_of(call_id) == "pending"
+
+
+def test_upload_storage_failure_is_unavailable_and_logged(db, make_agent, fake_storage, monkeypatch, caplog):
+    def broken(key, fileobj, content_type):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "put", broken)
+    a = make_agent()
+    call_id = add_call(a, client_call_id="c1")
+    with pytest.raises(Unavailable) as e:
+        upload(db, a, "c1", b"audio", "rec.m4a", "audio/mp4")
+    assert e.value.message == STORAGE_UNAVAILABLE
+    assert f"Could not store recording {call_id}.m4a" in caplog.text
+    assert "bucket unreachable" in caplog.text
+    assert status_of(call_id) == "pending"
+    assert db.query(models.Recording).count() == 0
 
 
 def test_too_large_after_real_conversion_leaves_no_temp_files(

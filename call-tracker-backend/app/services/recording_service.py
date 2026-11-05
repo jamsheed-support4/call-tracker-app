@@ -83,7 +83,9 @@ def upload_recording(
     Over MAX_UPLOAD_BYTES (as uploaded, or after AMR conversion): nothing is
     stored, the call is marked too_large (unless it already has a recording)
     and TooLarge is raised.
-    Raises ValidationFailed (bad device_id), NotFound, Forbidden, TooLarge.
+    A storage failure while saving is logged and raised as
+    Unavailable(STORAGE_UNAVAILABLE); the call keeps its status.
+    Raises ValidationFailed (bad device_id), NotFound, Forbidden, TooLarge, Unavailable.
     """
     device_id = canonical_uuid(device_id, "device_id")
     # Find the call this recording belongs to.
@@ -140,7 +142,12 @@ def upload_recording(
                 stored_type = audio_convert.TARGET_CONTENT_TYPE
 
         stored_name = f"{call.id}{ext}"
-        store.put(stored_name, source, stored_type)
+        try:
+            store.put(stored_name, source, stored_type)
+        except Exception:
+            # The call stays as it was (still wanted), so the phone retries later.
+            logging.exception("Could not store recording %s", stored_name)
+            raise Unavailable(STORAGE_UNAVAILABLE)
 
     # Record it in the DB (or update if it already exists).
     existing = db.query(models.Recording).filter(models.Recording.call_id == call.id).first()

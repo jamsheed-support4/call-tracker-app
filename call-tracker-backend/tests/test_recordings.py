@@ -82,6 +82,19 @@ def test_reupload_succeeds_when_old_file_delete_fails(api, agent, fake_storage, 
     assert f"Could not delete replaced recording {call_id}.mp3 from storage" in caplog.text
 
 
+def test_upload_storage_error_is_503(api, agent, fake_storage, monkeypatch):
+    def broken(key, fileobj, content_type):
+        raise ConnectionError("bucket unreachable")
+
+    monkeypatch.setattr(fake_storage, "put", broken)
+    call_id = add_call(agent, client_call_id="c-1")
+    res = upload(api, agent, "c-1")
+    assert res.status_code == 503
+    assert res.json() == {"detail": "Recording storage unavailable, try again later"}
+    assert recordings_for(call_id) == []
+    assert call_status(call_id) == "pending"
+
+
 def test_upload_amr_is_converted(api, agent, fake_storage, fake_conversion):
     seen = fake_conversion(b"converted")
     call_id = add_call(agent, client_call_id="c-1")
