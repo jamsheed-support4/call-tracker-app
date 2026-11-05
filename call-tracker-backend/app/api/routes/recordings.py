@@ -37,8 +37,9 @@ def upload_recording(
     return {"status": "uploaded", "size_bytes": result.size_bytes}
 
 
-# Retry list for the app: this user's calls that should have audio but don't yet.
-# The user comes from the token (never from the query), same as /calls/batch.
+# Retry list for the app: calls on this user's active device that should have
+# audio but don't yet. The user comes from the token (never from the query),
+# same as /calls/batch.
 @router.get("/recordings/pending", response_model=list[PendingRecordingOut])
 def pending_recordings(
     db: Session = Depends(get_db),

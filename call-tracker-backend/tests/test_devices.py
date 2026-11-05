@@ -1,7 +1,10 @@
 """POST /devices/connect, POST /devices/register, POST /sync/heartbeat,
 and "newest device wins"."""
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
 
 from jose import jwt
 
@@ -147,9 +150,13 @@ def test_newest_device_wins(api, make_user):
     old = connect(api, a.connect_code, {"model": "Old phone"}).json()
     new = connect(api, a.connect_code, {"model": "New phone"}).json()
 
-    # One device row per user: the row is reused, its session rotated.
-    assert old["device_id"] == new["device_id"]
+    # A new device row per pairing; the old row stays, deactivated.
+    assert old["device_id"] != new["device_id"]
+    assert device_row(old["device_id"]).model == "Old phone"
+    assert device_row(old["device_id"]).deactivated_at is not None
     assert device_row(new["device_id"]).model == "New phone"
+    assert device_row(new["device_id"]).deactivated_at is None
+    assert user_row(a.id).current_device_id == new["device_id"]
 
     res = api.get("/recordings/pending", headers=bearer(old["access_token"]))
     assert res.status_code == 401
@@ -206,6 +213,125 @@ def test_disabled_agent_device_token_rejected_as_invalid(api, new_agent):
     res = api.get("/recordings/pending", headers=a.headers)
     assert res.status_code == 401
     assert res.json() == {"detail": "Invalid or expired token"}
+
+
+# ---------- one active device per agent: sync after a re-pair ----------
+
+T1 = datetime(2026, 10, 1, 10, 0, tzinfo=timezone.utc)
+T2 = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+
+
+def call(cid, started_at, duration=60, direction="outgoing"):
+    return {"client_call_id": cid, "direction": direction, "duration_sec": duration,
+            "started_at": started_at.isoformat(), "phone_number": "+919800000001"}
+
+
+def batch(api, headers, device_id, calls):
+    return api.post("/calls/batch", headers=headers,
+                    json={"device_id": device_id, "user_id": "ignored", "calls": calls})
+
+
+def calls_on(device_id):
+    db = SessionLocal()
+    try:
+        return sorted((c.client_call_id, c.started_at) for c in
+                      db.query(models.Call).filter(models.Call.device_id == device_id))
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def repaired(api, make_user):
+    """An agent whose first phone synced call "500" (at T1), then re-paired."""
+    a = make_user(role="agent")
+    old = connect(api, a.connect_code).json()
+    assert batch(api, bearer(old["access_token"]), old["device_id"], [call("500", T1)]).status_code == 200
+    new = connect(api, a.connect_code).json()
+    return SimpleNamespace(
+        agent=a, old_id=old["device_id"], old=bearer(old["access_token"]),
+        new_id=new["device_id"], new=bearer(new["access_token"]))
+
+
+def test_batch_to_deactivated_device_is_401(api, repaired):
+    r = repaired
+    # The new phone's token naming the old row, and a token without device
+    # claims (old app versions) doing the same: both get "re-pair".
+    for headers in (r.new, bearer(legacy_agent_token(r.agent.id))):
+        for calls in ([call("777", T2)], []):
+            res = batch(api, headers, r.old_id, calls)
+            assert res.status_code == 401
+            assert res.json() == STALE_DEVICE
+            assert res.headers["WWW-Authenticate"] == "Bearer"
+    assert calls_on(r.old_id) == [("500", T1)]
+
+
+def test_resend_guard_skips_call_already_stored_on_old_row(api, repaired):
+    r = repaired
+    res = batch(api, r.new, r.new_id, [
+        call("500", T1),   # the same phone resending a call it sent before the re-pair
+        call("500", T2),   # a different phone's call that reuses the id: genuinely new
+        call("501", T2),   # new
+    ])
+    assert res.status_code == 200
+    assert res.json() == {"received": 3, "need_recording": ["500", "501"]}
+    assert calls_on(r.new_id) == [("500", T2), ("501", T2)]
+    assert calls_on(r.old_id) == [("500", T1)]
+
+
+def test_resend_guard_matches_the_same_instant_in_any_offset(api, repaired):
+    r = repaired
+    same_time_in_ist = T1.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    res = batch(api, r.new, r.new_id, [call("500", same_time_in_ist)])
+    assert res.json() == {"received": 1, "need_recording": []}
+    assert calls_on(r.new_id) == []
+
+
+def test_resend_guard_is_per_user(api, repaired, make_user):
+    other = make_user(role="agent")
+    o = connect(api, other.connect_code).json()
+    res = batch(api, bearer(o["access_token"]), o["device_id"], [call("500", T1)])
+    assert res.json()["need_recording"] == ["500"]
+    assert calls_on(o["device_id"]) == [("500", T1)]
+
+
+def test_pending_lists_only_the_active_device(api, make_user):
+    a = make_user(role="agent")
+    now = datetime.now(timezone.utc)
+    old = connect(api, a.connect_code).json()
+    batch(api, bearer(old["access_token"]), old["device_id"], [call("old-1", now - timedelta(hours=2))])
+    new = connect(api, a.connect_code).json()
+    batch(api, bearer(new["access_token"]), new["device_id"], [call("new-1", now - timedelta(hours=1))])
+
+    res = api.get("/recordings/pending", headers=bearer(new["access_token"]))
+    assert res.status_code == 200
+    assert [c["client_call_id"] for c in res.json()] == ["new-1"]
+    # A token without device claims sees the active device's calls too.
+    res = api.get("/recordings/pending", headers=bearer(legacy_agent_token(a.id)))
+    assert [c["client_call_id"] for c in res.json()] == ["new-1"]
+
+
+def test_upload_for_call_on_old_row_still_works(api, repaired, fake_storage):
+    r = repaired
+    res = api.post("/recordings/upload", headers=r.new,
+                   data={"device_id": r.old_id, "client_call_id": "500"},
+                   files={"file": ("rec.m4a", b"audio", "audio/mp4")})
+    assert res.status_code == 200
+    assert res.json() == {"status": "uploaded", "size_bytes": 5}
+    db = SessionLocal()
+    try:
+        c = db.query(models.Call).filter(models.Call.device_id == r.old_id).one()
+        assert c.recording_status == "uploaded"
+        assert fake_storage.files == {f"{c.id}.m4a": (b"audio", "audio/mp4")}
+    finally:
+        db.close()
+
+
+def test_heartbeat_after_repair_stamps_only_the_new_device(api, repaired):
+    r = repaired
+    res = api.post("/sync/heartbeat", headers=r.new)
+    assert res.json()["status"] == "ok"
+    assert device_row(r.new_id).last_synced_at is not None
+    assert device_row(r.old_id).last_synced_at is None
 
 
 # ---------- /devices/register ----------

@@ -217,3 +217,27 @@ def test_too_large_counts_like_not_found(db, make_agent):
     assert (tl.answered_calls, tl.recordings, tl.missing, tl.uploading, tl.coverage, tl.recording_badge) \
         == (nf.answered_calls, nf.recordings, nf.missing, nf.uploading, nf.coverage, nf.recording_badge) \
         == (3, 1, 2, 0, 0.3333, "low")
+
+
+def test_health_last_sync_comes_from_the_active_device_only(db, make_agent):
+    a = make_agent("Asha")  # its device is the active one
+    # The replaced phone: recent heartbeat and a recent call, both ignored for "last sync".
+    old_device = add_device(a.id, deactivated_at=NOW - timedelta(minutes=30))
+    set_heartbeat(old_device, NOW - timedelta(minutes=40))
+    add_call(a, "outgoing", NOW - timedelta(hours=2), 60, status="uploaded",
+             created_at=NOW - timedelta(hours=1), device_id=old_device)
+
+    def health():
+        [h] = agent_health(db, since=NOW - timedelta(days=7), agent_id=uuid.UUID(a.id), now=NOW).agents
+        return h
+
+    h = health()
+    assert (h.last_synced_at, h.sync_badge) == (None, "no_data")
+    assert (h.answered_calls, h.recordings) == (1, 1)  # the old phone's calls still count
+
+    # The new phone's first call stands in until it sends a heartbeat...
+    add_call(a, "outgoing", NOW - timedelta(hours=6), 60, created_at=NOW - timedelta(hours=5))
+    assert health().last_synced_at == NOW - timedelta(hours=5)
+    # ...which then wins.
+    set_heartbeat(a.device_id, NOW - timedelta(hours=3))
+    assert health().last_synced_at == NOW - timedelta(hours=3)

@@ -38,8 +38,9 @@ def recording_badge(answered: int, recordings: int) -> str:
     return "good" if recordings / answered >= GOOD_COVERAGE else "low"
 
 
-# "Last sync" is Devices.last_synced_at, written by /sync/heartbeat. For a phone that
-# hasn't pinged yet, the newest call the server received (calls.created_at) stands in.
+# "Last sync" is the active device's last_synced_at, written by /sync/heartbeat. For a
+# phone that hasn't pinged yet, the newest call received from it (calls.created_at)
+# stands in.
 def sync_badge(last_synced_at: Optional[datetime], now: datetime) -> str:
     if last_synced_at is None:
         return "no_data"
@@ -105,17 +106,21 @@ def agent_health(
             func.count(Call.id).filter(answered, ~uploading).label("answered"),
             func.count(Call.id).filter(answered, Call.recording_status == "uploaded").label("recordings"),
             func.count(Call.id).filter(answered, uploading).label("uploading"),
-            func.max(Call.created_at).label("last_synced_at"),  # all time, not just the range
             func.max(Call.started_at).filter(not_future).label("last_call_at"),
         )
         .group_by(Call.user_id)
         .subquery()
     )
-    heartbeat = (
+    # "Last sync" comes from the active phone only: a replaced phone's last
+    # heartbeat or calls must not make the new one look alive.
+    active_phone = (
         db.query(
             models.Device.user_id.label("user_id"),
             func.max(models.Device.last_synced_at).label("last_heartbeat_at"),
+            func.max(Call.created_at).label("last_call_received_at"),  # all time, not just the range
         )
+        .outerjoin(Call, Call.device_id == models.Device.id)
+        .filter(models.Device.deactivated_at.is_(None))
         .group_by(models.Device.user_id)
         .subquery()
     )
@@ -126,11 +131,12 @@ def agent_health(
             func.coalesce(per_user.c.answered, 0).label("answered"),
             func.coalesce(per_user.c.recordings, 0).label("recordings"),
             func.coalesce(per_user.c.uploading, 0).label("uploading"),
-            func.coalesce(heartbeat.c.last_heartbeat_at, per_user.c.last_synced_at).label("last_synced_at"),
+            func.coalesce(active_phone.c.last_heartbeat_at, active_phone.c.last_call_received_at)
+            .label("last_synced_at"),
             per_user.c.last_call_at,
         )
         .outerjoin(per_user, per_user.c.user_id == models.User.id)
-        .outerjoin(heartbeat, heartbeat.c.user_id == models.User.id)
+        .outerjoin(active_phone, active_phone.c.user_id == models.User.id)
         .filter(models.User.role == "agent", models.User.is_active.is_(True))
     )
     if agent_id is not None:

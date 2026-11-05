@@ -59,7 +59,8 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `require_admin` guards all admin endpoints.
 - **Sync:** the app sends calls to `POST /calls/batch`. Duplicate-proofing is a
   DB unique constraint `uq_device_call` on `(device_id, client_call_id)` plus
-  `on_conflict_do_nothing` — the app can resend safely. The app tracks a
+  `on_conflict_do_nothing` — the app can resend safely (see Devices for the
+  resend guard across re-pairings). The app tracks a
   **watermark** (`last_synced_id`) and only reads calls newer than it;
   `CallLogReader.DEFAULT_LIMIT` (200) caps a single read, and each read is
   sent as one batch. The backend rejects batches over 2000 calls with a 422
@@ -76,7 +77,17 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   retrying (a later upload under the limit still succeeds).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
-  body — tamper-proof. One device per user (reused on re-register).
+  body — tamper-proof.
+- **Devices:** one **active** device per agent. Every `/devices/connect`
+  creates a new device row and sets `deactivated_at` on the previous one
+  (partial unique index `uq_devices_user_active`); old rows stay and keep their
+  calls. "Newest device wins": the old phone's token gets 401 "no longer the
+  active device", and so does a batch naming a deactivated row. Resend guard:
+  a call already stored on another of the user's rows with the same
+  `client_call_id` **and** `started_at` is skipped (a re-paired phone resending).
+  Heartbeat, health "last sync" and `/recordings/pending` use only the active
+  device; uploads still work for calls on old rows; call count and delete
+  cover all rows. `/devices/register` (old app versions) reuses the active row.
 - **Agent management:** admin can create / edit / enable-disable / delete
   agents. Delete is **blocked if the agent has calls** (returns 400) — use
   disable to keep history. `GET /admin/agents` includes a `call_count`.

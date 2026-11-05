@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
-from sqlalchemy import Integer, String, case, column, func, or_, update, values
+from sqlalchemy import DateTime, Integer, String, case, column, func, or_, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Query, Session, joinedload
 
@@ -24,7 +24,8 @@ from app.core.constants import (
     IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
     needs_recording, needs_recording_sql,
 )
-from app.services.errors import Forbidden, NotFound, ValidationFailed
+from app.services.device_service import DEVICE_NOT_ACTIVE
+from app.services.errors import Forbidden, NotFound, Unauthorized, ValidationFailed
 from app.services.validation import canonical_uuid
 
 DEVICE_NOT_FOUND = "Device not found"
@@ -86,7 +87,7 @@ def receive_batch(
     device_id: str,
     calls: Iterable[Mapping[str, Any]],
 ) -> BatchResult:
-    """Store calls synced from one of user_id's devices. Commits once.
+    """Store calls synced from user_id's active device. Commits once.
 
     Each call is a mapping with client_call_id, direction, started_at and
     optionally phone_number, contact_name, duration_sec. Calls are filed under
@@ -98,33 +99,53 @@ def receive_batch(
     ("not_needed", duration 0) and is resent with talk time gets that duration,
     and becomes "pending" (its recording is wanted) if it is incoming/outgoing.
 
+    Also skipped: a call already stored on another of the user's devices with
+    the same client_call_id AND started_at. That is this phone resending a call
+    it sent before it was re-paired (re-pairing creates a new device row); a
+    different phone's call with the same client_call_id has another start time
+    and is stored.
+
+    Raises Unauthorized(DEVICE_NOT_ACTIVE) for a device row that a newer
+    pairing has replaced (only tokens without device claims get this far).
+
     need_recording is read from the stored rows after that, in batch order:
     every sent incoming/outgoing call whose recording is still wanted (any
     status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
+    Calls skipped by the resend guard are never in it.
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
         raise ValidationFailed(BATCH_TOO_LARGE)
 
-    # Calls may only be filed under one of the caller's own devices.
+    # Calls may only be filed under the caller's own, still active, device.
     device_id = canonical_uuid(device_id, "device_id")
     user_id = canonical_uuid(user_id, "user_id")
-    owner = db.query(models.Device.user_id).filter(models.Device.id == device_id).scalar()
-    if owner is None:
+    device = (
+        db.query(models.Device.user_id, models.Device.deactivated_at)
+        .filter(models.Device.id == device_id)
+        .first()
+    )
+    if device is None:
         raise NotFound(DEVICE_NOT_FOUND)
-    if owner != user_id:
+    if device.user_id != user_id:
         raise Forbidden(DEVICE_NOT_YOURS)
+    if device.deactivated_at is not None:
+        raise Unauthorized(DEVICE_NOT_ACTIVE)
 
     rows = [_call_row(device_id, user_id, c) for c in calls]
     if not rows:
         return BatchResult(received=0, need_recording=[])
 
-    stmt = pg_insert(models.Call).values(rows).on_conflict_do_nothing(constraint="uq_device_call")
-    db.execute(stmt)
-    _gain_talk_time(db, device_id, rows)
+    sent_before = _stored_on_other_devices(db, user_id, device_id, rows)
+    new_rows = [r for i, r in enumerate(rows) if i not in sent_before]
+    if new_rows:
+        stmt = pg_insert(models.Call).values(new_rows).on_conflict_do_nothing(constraint="uq_device_call")
+        db.execute(stmt)
+        _gain_talk_time(db, device_id, new_rows)
     db.commit()
 
-    client_ids = [r["client_call_id"] for r in rows]
+    # Skipped resends are never asked for: their call lives on the old row.
+    client_ids = [r["client_call_id"] for r in new_rows]
     wanted = {
         cid for (cid,) in db.query(models.Call.client_call_id).filter(
             models.Call.device_id == device_id,
@@ -137,6 +158,24 @@ def receive_batch(
         received=len(rows),
         need_recording=[cid for cid in client_ids if cid in wanted],
     )
+
+
+def _stored_on_other_devices(db: Session, user_id: str, device_id: str, rows: list[dict]) -> set[int]:
+    """Positions (in rows) of the sent calls already stored on another of the
+    user's devices with the same client_call_id and started_at: the resend
+    guard in receive_batch. Matched in the database, so the times compare as
+    instants however they were written."""
+    sent = values(
+        column("i", Integer), column("client_call_id", String),
+        column("started_at", DateTime(timezone=True)), name="sent",
+    ).data([(i, r["client_call_id"], r["started_at"]) for i, r in enumerate(rows)])
+    matches = (
+        db.query(sent.c.i)
+        .join(models.Call, (models.Call.client_call_id == sent.c.client_call_id)
+              & (models.Call.started_at == sent.c.started_at))
+        .filter(models.Call.user_id == user_id, models.Call.device_id != device_id)
+    )
+    return {i for (i,) in matches}
 
 
 def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:

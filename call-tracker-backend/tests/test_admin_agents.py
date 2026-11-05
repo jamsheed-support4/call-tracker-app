@@ -347,6 +347,48 @@ def test_delete_blocked_by_call_on_agents_device_from_other_user(api, admin, new
     assert res.json() == {"detail": "Cannot delete: this agent has 1 calls. Disable them instead."}
 
 
+def repair(api, agent):
+    """Pair the agent's account on a new phone: a new active device row."""
+    res = api.post("/devices/connect", json={"connect_code": agent.connect_code})
+    assert res.status_code == 200
+    agent.old_device_id, agent.device_id = agent.device_id, res.json()["device_id"]
+    agent.headers = bearer(res.json()["access_token"])
+
+
+def test_call_count_includes_calls_on_replaced_devices(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    add_call(a)
+    repair(api, a)
+    add_call(a)
+    add_call(a)
+    [row] = [x for x in api.get("/admin/agents", headers=admin.headers).json() if x["id"] == a.id]
+    assert row["call_count"] == 3
+
+
+def test_delete_blocked_by_call_on_a_replaced_device(api, admin, new_agent, make_user):
+    a = new_agent()
+    other = make_user(role="agent")
+    add_call(a, user_id=other.id)  # on a's first phone, attributed to someone else
+    repair(api, a)                 # nothing on the active device
+    res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+    assert res.status_code == 400
+    assert res.json() == {"detail": "Cannot delete: this agent has 1 calls. Disable them instead."}
+
+
+def test_delete_agent_without_calls_removes_every_device_row(api, admin, new_agent):
+    a = new_agent()
+    repair(api, a)
+    repair(api, a)
+    db = SessionLocal()
+    try:
+        assert db.query(models.Device).filter(models.Device.user_id == a.id).count() == 3
+        res = api.delete(f"/admin/agents/{a.id}", headers=admin.headers)
+        assert res.status_code == 200
+        assert db.query(models.Device).filter(models.Device.user_id == a.id).count() == 0
+    finally:
+        db.close()
+
+
 def test_delete_not_found(api, admin):
     for target in (str(uuid.uuid4()), admin.id):
         res = api.delete(f"/admin/agents/{target}", headers=admin.headers)

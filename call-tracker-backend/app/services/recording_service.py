@@ -20,13 +20,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import BinaryIO, Callable, Iterator, Optional, Union
 
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import models
 from app.core import config
 from app.core.constants import RECORDING_NOT_WANTED_STATUSES, needs_recording_sql
-from app.services import audio_convert
+from app.services import audio_convert, device_service
 from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable
 from app.services.validation import canonical_uuid
 from app import storage
@@ -234,8 +234,12 @@ PENDING_RECORDINGS_MAX = 500
 def pending_recordings(
     db: Session, user_id: str, now: Optional[datetime] = None,
 ) -> list[models.Call]:
-    """The user's recent incoming/outgoing talk-time calls with no stored
-    audio, newest first.
+    """Recent incoming/outgoing talk-time calls with no stored audio on the
+    user's active device, newest first.
+
+    Only the active device: the phone uploads with its own device_id, so a call
+    on a replaced device row could never be matched (the upload would 404 on
+    every retry).
 
     Only calls from the last PENDING_RECORDINGS_WINDOW, at most
     PENDING_RECORDINGS_MAX of them. Calls marked too_large are left out, so the
@@ -247,6 +251,8 @@ def pending_recordings(
         db.query(models.Call)
         .filter(
             models.Call.user_id == user_id,
+            models.Call.device_id.in_(
+                select(models.Device.id).where(device_service.active_device_filter(user_id))),
             models.Call.duration_sec > 0,
             # Only incoming/outgoing calls have audio, whatever duration was stored
             # (also covers rows stored "pending" before that rule).

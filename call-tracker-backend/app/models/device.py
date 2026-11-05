@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, DateTime, ForeignKey, Index, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -6,7 +6,10 @@ from app.db.session import Base
 from app.models.utils import new_uuid, utcnow
 
 
-# One phone belonging to one employee.
+# One phone pairing of one employee. Every /devices/connect creates a new row
+# and deactivates the previous one, so a replaced or reset phone never shares a
+# row (and so never shares client_call_ids) with the phone before it. Old rows
+# stay: their calls keep pointing at them.
 class Device(Base):
     __tablename__ = "devices"
 
@@ -19,16 +22,18 @@ class Device(Base):
     tracked_sim_id = Column(String)     # company SIM to track
     recording_folder = Column(String)
     last_synced_at = Column(DateTime(timezone=True))
-    # Rotated on every successful pairing via POST /devices/connect. A device row
-    # is reused across pairings (one per user), so this value — not the row id —
-    # is what makes an older device-bound token stop validating.
+    # Set when the row is created by POST /devices/connect; device-bound tokens
+    # carry it, and it must still match for them to validate.
     session_token = Column(String)
     registered_at = Column(DateTime(timezone=True), default=utcnow)
+    # When a newer pairing replaced this phone. NULL = the user's active device.
+    deactivated_at = Column(DateTime(timezone=True))
 
     user = relationship("User", back_populates="devices")
     calls = relationship("Call", back_populates="device")
 
     __table_args__ = (
-        # One device per user (see device_service.upsert_device).
-        UniqueConstraint("user_id", name="uq_devices_user_id"),
+        # At most one active device per user (see device_service).
+        Index("uq_devices_user_active", "user_id", unique=True,
+              postgresql_where=text("deactivated_at IS NULL")),
     )

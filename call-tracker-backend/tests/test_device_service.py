@@ -1,6 +1,7 @@
 """Unit tests for app.services.device_service, called directly with a DB session
 (no HTTP). The API behaviour is pinned separately in test_devices.py."""
 import ast
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,16 +118,20 @@ def test_connect_after_agent_disabled(db, make_user):
 
 # ---------- rotation: newest device wins ----------
 
-def test_second_pairing_rotates_session_and_rejects_old_token(db, make_user):
+def test_second_pairing_creates_new_row_and_deactivates_old(db, make_user):
     a = make_user(role="agent")
     first = claims(device_service.connect_device(db, a.connect_code, brand="old").access_token)
     second = claims(device_service.connect_device(db, a.connect_code, brand="new").access_token)
 
-    # Same row is reused (one device per user), but with a new session.
-    assert first["did"] == second["did"]
+    # A new row per pairing; the old one stays, deactivated.
+    assert first["did"] != second["did"]
     assert first["dsn"] != second["dsn"]
-    assert len(devices_of(a.id)) == 1
-    assert fresh(models.Device, second["did"]).brand == "new"
+    old, new = fresh(models.Device, first["did"]), fresh(models.Device, second["did"])
+    assert (old.brand, new.brand) == ("old", "new")
+    assert old.deactivated_at is not None and new.deactivated_at is None
+    assert old.session_token == first["dsn"]  # untouched, but no longer current
+    assert len(devices_of(a.id)) == 2
+    assert fresh(models.User, a.id).current_device_id == second["did"]
 
     user = db.get(models.User, a.id)
     db.refresh(user)
@@ -134,6 +139,46 @@ def test_second_pairing_rotates_session_and_rejects_old_token(db, make_user):
         device_service.check_device_binding(db, user, first["did"], first["dsn"])
     assert e.value.message == DEVICE_NOT_ACTIVE
     device_service.check_device_binding(db, user, second["did"], second["dsn"])  # no raise
+
+
+def test_new_pairing_does_not_carry_over_old_phone_details(db, make_user):
+    a = make_user(role="agent")
+    device_service.connect_device(db, a.connect_code, **PHONE)
+    p = device_service.connect_device(db, a.connect_code, model="Pixel 8")
+    row = fresh(models.Device, p.device.id)
+    assert (row.brand, row.model, row.android_version, row.tracked_sim_id) == (None, "Pixel 8", None, None)
+
+
+def test_concurrent_connects_end_with_exactly_one_active_row(make_user):
+    a = make_user(role="agent")
+    workers = 6
+    barrier = threading.Barrier(workers)
+    results, errors = [], []
+
+    def pair(i):
+        session = SessionLocal()
+        try:
+            barrier.wait()
+            results.append(device_service.connect_device(session, a.connect_code, model=f"P{i}").device.id)
+        except Exception as e:  # pragma: no cover - reported below
+            errors.append(e)
+        finally:
+            session.close()
+
+    threads = [threading.Thread(target=pair, args=(i,)) for i in range(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    rows = devices_of(a.id)
+    assert len(rows) == workers  # every pairing got its own row
+    active = [d for d in rows if d.deactivated_at is None]
+    assert len(active) == 1
+    assert fresh(models.User, a.id).current_device_id == active[0].id
+    # Pairings ran one after another: the survivor is the newest row.
+    assert active[0].registered_at == max(d.registered_at for d in rows)
 
 
 def test_binding_without_claims_passes(db, make_user):
@@ -190,32 +235,39 @@ def test_register_keeps_pairing_session(db, make_user):
     device_service.check_device_binding(db, user, c["did"], c["dsn"])  # still valid
 
 
-def test_upsert_new_session_on_existing_device(db, make_user):
+def test_register_uses_active_row_after_a_new_pairing(db, make_user):
     a = make_user(role="agent")
+    device_service.connect_device(db, a.connect_code)
+    second = device_service.connect_device(db, a.connect_code)
     user = db.get(models.User, a.id)
-    d = device_service.upsert_device(db, user)
-    assert d.session_token is None
-    d = device_service.upsert_device(db, user, new_session=True)
-    s1 = fresh(models.Device, d.id).session_token
-    d = device_service.upsert_device(db, user, new_session=True)
-    s2 = fresh(models.Device, d.id).session_token
-    assert s1 and s2 and s1 != s2
+    db.refresh(user)
+    assert device_service.register_device(db, user, brand="x").id == second.device.id
+    assert len(devices_of(a.id)) == 2
 
 
-# ---------- one device per user: the DB constraint and the insert race ----------
+# ---------- one active device per user: the DB index and the insert race ----------
 
-def test_db_refuses_second_device_row(make_user):
+def test_db_refuses_second_active_device_row(make_user):
     a = make_user(role="agent")
     add_device(a.id)
-    with pytest.raises(IntegrityError, match="uq_devices_user_id"):
+    with pytest.raises(IntegrityError, match="uq_devices_user_active"):
         add_device(a.id)
+
+
+def test_db_allows_any_number_of_deactivated_rows(make_user):
+    a = make_user(role="agent")
+    when = datetime.now(timezone.utc)
+    add_device(a.id, deactivated_at=when)
+    add_device(a.id, deactivated_at=when)
+    add_device(a.id)
+    assert len(devices_of(a.id)) == 3
 
 
 @pytest.fixture
 def lose_insert_race(monkeypatch):
-    """Simulate a concurrent request: upsert_device's first lookup finds no
-    device, but before it inserts, another request has committed one."""
-    real = device_service._device_of
+    """Simulate a concurrent request: register_device's first lookup finds no
+    active device, but before it inserts, another request has committed one."""
+    real = device_service.active_device
     state = {"winner": None, "lookups": 0}
 
     def racing(db, user):
@@ -225,15 +277,15 @@ def lose_insert_race(monkeypatch):
             return None
         return real(db, user)
 
-    monkeypatch.setattr(device_service, "_device_of", racing)
+    monkeypatch.setattr(device_service, "active_device", racing)
     return state
 
 
-def test_upsert_race_reuses_existing_row(db, make_user, lose_insert_race):
+def test_register_race_reuses_existing_row(db, make_user, lose_insert_race):
     a = make_user(role="agent")
     user = db.get(models.User, a.id)
 
-    d = device_service.upsert_device(db, user, model="M2", android_version="14")
+    d = device_service.register_device(db, user, model="M2", android_version="14")
 
     assert lose_insert_race["lookups"] == 2  # the insert failed and it looked again
     assert d.id == lose_insert_race["winner"]
@@ -243,22 +295,10 @@ def test_upsert_race_reuses_existing_row(db, make_user, lose_insert_race):
     assert fresh(models.User, a.id).current_device_id == d.id
 
 
-def test_connect_race_gets_token_for_existing_row(db, make_user, lose_insert_race):
-    a = make_user(role="agent")
-    p = device_service.connect_device(db, a.connect_code)
-
-    c = claims(p.access_token)
-    assert c["did"] == lose_insert_race["winner"]
-    assert c["dsn"] == fresh(models.Device, c["did"]).session_token  # session rotated onto it
-    user = db.get(models.User, a.id)
-    db.refresh(user)
-    device_service.check_device_binding(db, user, c["did"], c["dsn"])  # no raise
-
-
-def test_upsert_other_integrity_errors_still_raise(db):
+def test_register_other_integrity_errors_still_raise(db):
     ghost = models.User(id=str(uuid.uuid4()), name="Ghost", email="g@x.test", role="agent")
     with pytest.raises(IntegrityError, match="devices_user_id_fkey"):
-        device_service.upsert_device(db, ghost)  # user row doesn't exist: FK, not uniqueness
+        device_service.register_device(db, ghost)  # user row doesn't exist: FK, not uniqueness
 
 
 # ---------- heartbeat ----------
@@ -272,6 +312,18 @@ def test_heartbeat_stamps_device(db, make_user):
     synced_at = device_service.record_heartbeat(db, user)
     assert synced_at is not None and synced_at >= before
     assert fresh(models.Device, d.id).last_synced_at == synced_at
+
+
+def test_heartbeat_stamps_only_the_active_device(db, make_user):
+    a = make_user(role="agent")
+    old = device_service.connect_device(db, a.connect_code).device.id
+    new = device_service.connect_device(db, a.connect_code).device.id
+    user = db.get(models.User, a.id)
+    db.refresh(user)
+
+    synced_at = device_service.record_heartbeat(db, user)
+    assert fresh(models.Device, new).last_synced_at == synced_at
+    assert fresh(models.Device, old).last_synced_at is None
 
 
 def test_heartbeat_without_device(db, make_user):
