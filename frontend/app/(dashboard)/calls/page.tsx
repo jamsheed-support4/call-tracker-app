@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { getCalls, exportCalls, getAgents, ensureSession, isUnauthorized, type Call, type Agent } from "@/lib/api";
 import RecordingCell from "@/app/_components/RecordingCell";
 import Card from "@/app/_components/Card";
-import DateFilter, { type Preset } from "@/app/_components/DateFilter";
+import DateFilter, { dateLabel, type Preset } from "@/app/_components/DateFilter";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
 import FilterMenu, { type SortBy, type SortDir } from "@/app/_components/FilterMenu";
@@ -14,7 +14,7 @@ import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
 import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
-import { formatCallDuration, formatTime } from "@/app/_components/format";
+import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
 import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
@@ -25,9 +25,35 @@ const TABLE_COLUMNS = 6;
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | "month" | null;
 
+const QUICK_RANGE_WORDS: Record<Exclude<QuickRange, null>, string> = {
+  today: "today",
+  week: "this week",
+  month: "this month",
+};
+
+// The count beside the heading, e.g. "1,284 calls this week", "37 incoming calls today",
+// "12 missed calls · 1 Nov – 5 Nov". With a search or agent filter it's just "8 calls".
+function callCountLabel(f: {
+  total: number;
+  direction: string;
+  narrowed: boolean; // search or agent filter active
+  quickRange: QuickRange;
+  fromDate: string;
+  toDate: string;
+}): string {
+  const noun = f.total === 1 ? "call" : "calls";
+  const base = `${formatCount(f.total)} ${f.direction === "all" ? "" : `${f.direction} `}${noun}`;
+  if (f.narrowed || (!f.fromDate && !f.toDate)) return base;
+  if (f.quickRange) return `${base} ${QUICK_RANGE_WORDS[f.quickRange]}`;
+  return `${base} · ${dateLabel(null, f.fromDate, f.toDate)}`;
+}
+
 export default function CallLog() {
   const [calls, setCalls] = useState<Call[]>([]);
   const [total, setTotal] = useState(0);
+  // Set only when a fetch succeeds, so while the next one loads the old label stays
+  // (faded) instead of flickering to 0. Null before the first load and after an error.
+  const [countLabel, setCountLabel] = useState<string | null>(null);
   const [direction, setDirection] = useState("all");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState("all");
@@ -154,9 +180,20 @@ export default function CallLog() {
         if (cancelled) return;
         setCalls(c.items);
         setTotal(c.total);
+        setCountLabel(
+          callCountLabel({
+            total: c.total,
+            direction,
+            narrowed: !!search || agentId !== "all",
+            quickRange,
+            fromDate,
+            toDate,
+          }),
+        );
       })
       .catch((e) => {
         if (cancelled) return;
+        setCountLabel(null);
         if (!isUnauthorized(e)) setError(e.message); // 401 → already redirecting
       })
       .finally(() => {
@@ -165,7 +202,7 @@ export default function CallLog() {
     return () => {
       cancelled = true;
     };
-  }, [direction, agentId, search, fromDate, toDate, page, sortBy, sortDir, retry, router]);
+  }, [direction, agentId, search, fromDate, toDate, quickRange, page, sortBy, sortDir, retry, router]);
   // Back to an unfiltered view, from the empty state.
   const clearFilters = () =>
     changeFilter(() => {
@@ -193,7 +230,18 @@ export default function CallLog() {
       {/* Calls table */}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
-          <h2 className="text-h4 text-ink">Calls</h2>
+          <div className="flex flex-wrap items-baseline gap-x-[12px] gap-y-[4px]">
+            <h2 className="text-h4 text-ink">Calls</h2>
+            {countLabel && !error && (
+              <span
+                aria-live="polite"
+                aria-busy={loading}
+                className={`text-small text-muted transition-opacity ${loading ? "opacity-50" : ""}`}
+              >
+                {countLabel}
+              </span>
+            )}
+          </div>
           <SegmentedControl
             options={DIRECTION_OPTIONS}
             value={direction}
@@ -313,6 +361,7 @@ export default function CallLog() {
             total={total}
             busy={loading}
             onChange={setPage}
+            noun={total === 1 ? "call" : "calls"}
           />
         )}
       </Card>
