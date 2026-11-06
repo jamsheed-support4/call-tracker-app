@@ -1,0 +1,39 @@
+from sqlalchemy import Column, String, DateTime, ForeignKey, Index, text
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import relationship
+
+from app.db.session import Base
+from app.models.utils import new_uuid, utcnow
+
+
+# One phone pairing of one employee. Every /devices/connect creates a new row
+# and deactivates the previous one, so a replaced or reset phone never shares a
+# row (and so never shares client_call_ids) with the phone before it. Old rows
+# stay: their calls keep pointing at them.
+class Device(Base):
+    __tablename__ = "devices"
+
+    id = Column(UUID(as_uuid=False), primary_key=True, default=new_uuid)
+    user_id = Column(UUID(as_uuid=False), ForeignKey("users.id"), nullable=False)
+    brand = Column(String)              # 'samsung', 'xiaomi' ...
+    model = Column(String)
+    android_version = Column(String)
+    app_version = Column(String)
+    tracked_sim_id = Column(String)     # company SIM to track
+    recording_folder = Column(String)
+    last_synced_at = Column(DateTime(timezone=True))
+    # Set when the row is created by POST /devices/connect; device-bound tokens
+    # carry it, and it must still match for them to validate.
+    session_token = Column(String)
+    registered_at = Column(DateTime(timezone=True), default=utcnow)
+    # When a newer pairing replaced this phone. NULL = the user's active device.
+    deactivated_at = Column(DateTime(timezone=True))
+
+    user = relationship("User", back_populates="devices")
+    calls = relationship("Call", back_populates="device")
+
+    __table_args__ = (
+        # At most one active device per user (see device_service).
+        Index("uq_devices_user_active", "user_id", unique=True,
+              postgresql_where=text("deactivated_at IS NULL")),
+    )

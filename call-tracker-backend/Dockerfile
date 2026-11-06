@@ -1,0 +1,29 @@
+# ---- Dialync backend ----
+FROM python:3.12-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# No system ffmpeg needed: audio_convert.py uses the static binary bundled
+# with the imageio-ffmpeg pip package. psycopg2-binary needs no gcc/libpq-dev.
+
+WORKDIR /app
+
+# Install deps first so this layer is cached between code changes
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+COPY . .
+
+# Run as non-root
+RUN useradd --create-home appuser \
+    && mkdir -p /app/recordings \
+    && chown -R appuser /app
+USER appuser
+
+EXPOSE 8000
+
+# Runs alembic upgrade head, then uvicorn (with $PORT and the same flags as before).
+CMD ["sh", "/app/docker-entrypoint.sh"]

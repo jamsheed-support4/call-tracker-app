@@ -1,0 +1,27 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+.env
+.env.*
+!.env.example
+
+recordings/
+*.jks
+
+.git/
+.gitignore
+.vscode/
+.idea/
+tests/
+requirements-dev.txt
+CLAUDE.md
+Dockerfile
+docker-compose.yml
+# Schema-only dump of production (reference only)
+prod_schema.sql

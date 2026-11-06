@@ -28,12 +28,27 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - Storage: recordings live in **Supabase Storage** via its S3-compatible API
   (not on the server disk — the server disk is ephemeral). Config comes from
   env vars (`S3_ENDPOINT_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`,
-  `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`). The storage layer is in `storage.py`
-  and is intentionally swappable — moving to Cloudflare R2 later = change
+  `S3_SECRET_ACCESS_KEY`, `S3_BUCKET`). The storage layer is `app/storage/`:
+  a `StorageBackend` interface (`S3Storage`, `LocalStorage`), picked by
+  `STORAGE_BACKEND` (`s3` default, `local` in docker-compose); services use only
+  `get_storage()`. It is intentionally swappable — moving to Cloudflare R2 later = change
   those env values only, no code change.
 - Frontend: Next.js + Tailwind. API base URL comes from
   `NEXT_PUBLIC_API_URL` (set on Vercel), falling back to localhost.
 - DB connection uses the `postgresql+psycopg2://` driver prefix.
+- Schema is managed by **Alembic** (`call-tracker-backend/alembic/`). The app
+  never creates tables itself. `docker-entrypoint.sh` runs
+  `alembic upgrade head` and then starts uvicorn. `alembic/env.py` reads
+  `DATABASE_URL` from `app.core.config` and uses the models' metadata.
+  `0001_baseline` reproduces the production schema exactly (column order,
+  constraint and index names). Any schema change = edit the model **and** add a
+  new migration (`alembic revision --autogenerate -m "..."`, then review it);
+  `alembic check` must report no differences.
+- **Running alembic on the host:** without `DATABASE_URL` set, the URL falls
+  back to `.env`, which may hold the **production** URL. Set `DATABASE_URL` to a
+  local DB first, or run it inside the container (`docker compose exec api alembic ...`).
+  `alembic/env.py` refuses any non-local host (anything but localhost/127.0.0.1/
+  ::1/db/host.docker.internal) unless `ALLOW_PROD_MIGRATIONS=1` is set.
 
 ## How key things work (don't reinvent these)
 
@@ -44,16 +59,35 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `require_admin` guards all admin endpoints.
 - **Sync:** the app sends calls to `POST /calls/batch`. Duplicate-proofing is a
   DB unique constraint `uq_device_call` on `(device_id, client_call_id)` plus
-  `on_conflict_do_nothing` — the app can resend safely. The app tracks a
+  `on_conflict_do_nothing` — the app can resend safely (see Devices for the
+  resend guard across re-pairings). The app tracks a
   **watermark** (`last_synced_id`) and only reads calls newer than it;
-  `CallLogReader.DEFAULT_LIMIT` caps a single read.
+  `CallLogReader.DEFAULT_LIMIT` (200) caps a single read, and each read is
+  sent as one batch. The backend rejects batches over 2000 calls with a 422
+  (`MAX_BATCH_CALLS` in `call_service.py`).
 - **Recordings:** uploaded via `POST /recordings/upload` to Supabase; the DB
   stores only the storage key, never the audio. Playback streams via
   `GET /admin/calls/{id}/recording`. "Upload-once": the batch response's
   `need_recording` list tells the app which recordings are still missing.
+  Audio is streamed (upload, AMR conversion via temp files, playback), never
+  held whole in memory. Uploads over `MAX_UPLOAD_BYTES` (default 50,000,000,
+  under Supabase's 50 MB per-file limit), as sent or after conversion, get a
+  413 and the call is marked `too_large`: nothing is stored, and the call
+  drops out of `/recordings/pending` and `need_recording` so the phone stops
+  retrying (a later upload under the limit still succeeds).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
-  body — tamper-proof. One device per user (reused on re-register).
+  body — tamper-proof.
+- **Devices:** one **active** device per agent. Every `/devices/connect`
+  creates a new device row and sets `deactivated_at` on the previous one
+  (partial unique index `uq_devices_user_active`); old rows stay and keep their
+  calls. "Newest device wins": the old phone's token gets 401 "no longer the
+  active device", and so does a batch naming a deactivated row. Resend guard:
+  a call already stored on another of the user's rows with the same
+  `client_call_id` **and** `started_at` is skipped (a re-paired phone resending).
+  Heartbeat, health "last sync" and `/recordings/pending` use only the active
+  device; uploads still work for calls on old rows; call count and delete
+  cover all rows. `/devices/register` (old app versions) reuses the active row.
 - **Agent management:** admin can create / edit / enable-disable / delete
   agents. Delete is **blocked if the agent has calls** (returns 400) — use
   disable to keep history. `GET /admin/agents` includes a `call_count`.
@@ -63,10 +97,12 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - The `/auth/login` logic, password hashing, and the `is_active` revocation
   check.
 - The sync logic, the watermark, and the `uq_device_call` duplicate-proofing.
-- Recording upload/storage and the swappable `storage.py` design.
+- Recording upload/storage and the swappable `app/storage/` design.
 - `/admin/calls`, `/admin/stats`, agent management endpoints and their
   `require_admin` protection.
-- `models.py` schema, unless the task is a deliberate schema change.
+- The models' schema (`app/models/`) and existing Alembic migrations, unless
+  the task is a deliberate schema change (then add a new migration; never edit
+  an applied one).
 - The Vercel/Render env-var based config (don't hardcode URLs or secrets).
 
 Never commit secrets. `.env` files and `venv/` are gitignored and must stay
@@ -74,16 +110,34 @@ that way.
 
 ## Running locally
 
-- Backend: from `call-tracker-backend`, activate venv, then
-  `uvicorn main:app --reload --host 0.0.0.0`. API docs at `/docs`.
+- Backend: from `call-tracker-backend`, `docker compose up --build` (Postgres 18
+  + API; Alembic builds the schema on start). API docs at `/docs`.
+  Tests: `TEST_DATABASE_URL=postgresql+psycopg2://dialync:dialync@localhost:5433/call_tracker_test pytest`
+  (the test DB is dropped, recreated and migrated with `alembic upgrade head`
+  every run).
+- Smoke test against a deployed backend (staging): from `call-tracker-backend`,
+  `python scripts/smoke_test.py --base-url https://<backend> --admin-email <admin>`
+  (prompts for the password; add `--test-too-large` for the 413 path). Covers
+  login, pairing, sync + dedupe, a real S3 upload/playback and re-pairing. It
+  leaves a `smoke-*@smoke-test.invalid` agent with calls behind, so don't point
+  it at production.
 - Frontend: from `frontend`, `npm run dev` (http://localhost:3000).
 - Deploys are automatic on `git push` (Render for backend, Vercel for
   frontend).
 
 ## Known production TODO (context, not current tasks)
 
-- `DEFAULT_LIMIT` in the Android app is set low (testing) — set to ~200 for
-  production.
+- Production is not on Alembic yet. Render currently starts the app with
+  `uvicorn main:app` (not the Dockerfile), so it does not run migrations at all.
+  To switch production over: run `alembic stamp 0001_baseline` against it once (with
+  `ALLOW_PROD_MIGRATIONS=1`)
+  (its schema already matches the baseline), then make Render run
+  `alembic upgrade head` before uvicorn (and set `ALLOW_PROD_MIGRATIONS=1` in
+  Render's env) (deploy via the Dockerfile, or put it in
+  the start command). Never run `upgrade head` on an unstamped production, or it
+  tries to create tables that already exist. Afterwards, delete
+  `app/db/migrations.py`, which is kept unused for reference.
+
 - Agent app tokens being made long-lived / "log in once" (in progress);
   admin tokens stay short (~12h).
 - Move storage from Supabase (1 GB free) to Cloudflare R2 / company storage

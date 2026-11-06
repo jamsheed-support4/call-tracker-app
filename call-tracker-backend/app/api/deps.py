@@ -1,0 +1,87 @@
+import uuid
+
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from jose import jwt, JWTError
+from sqlalchemy.orm import Session
+
+from app import models
+from app.core.security import (
+    ALGORITHM, CLAIM_DEVICE_ID, CLAIM_DEVICE_SESSION, SECRET_KEY,
+)
+from app.db.session import SessionLocal
+from app.services import auth_service, device_service
+from app.services.errors import Unauthorized
+
+
+def require_uuid(value: str, name: str) -> str:
+    """Reject a malformed id with a 422 before it reaches the database (where it
+    would be an unhandled error, i.e. a 500). Returns the canonical form."""
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=422, detail=f"{name} must be a valid UUID")
+
+
+# FastAPI calls this to hand each request a database session, then close it.
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# This tells FastAPI where the login endpoint is, so /docs shows an Authorize button.
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+
+# --- the gatekeeper: turns a token into the current user ---
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> models.User:
+    cred_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id = payload.get("sub")
+        if user_id is None:
+            raise cred_error
+    except JWTError:
+        raise cred_error
+
+    # Unknown or disabled user -> same 401. The is_active check inside is the
+    # revocation mechanism: disabling a user instantly invalidates their tokens.
+    try:
+        user = auth_service.active_user(db, user_id)
+    except Unauthorized as e:
+        raise cred_error from e
+
+    # --- device binding ("newest device wins") ---
+    # Tokens without device claims (admin tokens, pre-binding agent tokens) pass.
+    # A stale one gets its own message, so the app can tell "re-pair me" from
+    # "bad token".
+    try:
+        device_service.check_device_binding(
+            db, user,
+            claimed_device=payload.get(CLAIM_DEVICE_ID),
+            claimed_session=payload.get(CLAIM_DEVICE_SESSION),
+        )
+    except Unauthorized as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=e.message,
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from e
+
+    return user
+
+# --- admin-only gate ---
+def require_admin(user: models.User = Depends(get_current_user)) -> models.User:
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user

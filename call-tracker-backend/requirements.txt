@@ -1,11 +1,18 @@
-fastapi[standard]
-uvicorn[standard]
-sqlalchemy
-psycopg2-binary
-pydantic-settings
-passlib[bcrypt]
+# Exact pins for every direct dependency (and packages the code imports
+# directly), so Render, Docker and local venvs all install the same versions.
+# Upgrade deliberately: bump here, rebuild, run the full test suite.
+fastapi[standard]==0.162.0
+starlette==1.10.0
+uvicorn[standard]==0.54.0
+sqlalchemy==2.1.6
+psycopg2-binary==2.9.13
+alembic==1.20.1
+pydantic==2.14.2
+pydantic-settings==2.16.2
+passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
-python-jose[cryptography]
-python-multipart
-boto3
+python-jose[cryptography]==3.5.0
+python-multipart==0.0.33
+boto3==1.43.123
+botocore==1.43.123
 imageio-ffmpeg==0.6.0

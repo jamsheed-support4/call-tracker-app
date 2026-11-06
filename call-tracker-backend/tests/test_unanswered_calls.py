@@ -10,10 +10,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-import main
-import models
-from auth import get_current_user, require_admin
-from database import SessionLocal
+from app import main
+from app import models
+from app.api.deps import get_current_user, require_admin
+from app.db.migrations import _migrate_unanswered_calls
+from app.db.session import SessionLocal
 
 
 @pytest.fixture
@@ -135,8 +136,10 @@ def test_migration_fixes_existing_rows_and_is_repeatable(agent, direction):
     db.commit()
     db.close()
 
-    main._migrate_unanswered_calls()
-    main._migrate_unanswered_calls()  # safe to run again
+    # No longer run at startup (Alembic owns the schema); kept in app/db/migrations.py
+    # for reference until production is on Alembic.
+    _migrate_unanswered_calls()
+    _migrate_unanswered_calls()  # safe to run again
 
     row = _stored(device_id, "legacy-1")
     assert row.duration_sec == 0

@@ -1,0 +1,50 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app import models
+from app.api.deps import get_current_user, get_db
+from app.core.constants import IST
+from app.schemas.calls import BatchIn
+from app.services import call_service, device_service
+from app.services.errors import Forbidden, NotFound, ServiceError, Unauthorized, ValidationFailed
+
+router = APIRouter()
+
+_STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403}
+
+
+# ---------- the endpoint the phone app calls ----------
+
+@router.post("/calls/batch")
+def receive_calls(
+    batch: BatchIn,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    # Attributed to the authenticated user; batch.user_id is ignored.
+    try:
+        result = call_service.receive_batch(
+            db, user.id, batch.device_id, [c.model_dump() for c in batch.calls],
+        )
+    except Unauthorized as e:
+        # A replaced device: the same 401 as a stale device-bound token, so the
+        # app shows "connected on another phone" and asks to re-pair.
+        raise HTTPException(
+            status_code=401, detail=e.message, headers={"WWW-Authenticate": "Bearer"},
+        ) from e
+    except ServiceError as e:
+        raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
+    return {"received": result.received, "need_recording": result.need_recording}
+
+
+# Heartbeat: the app pings this so "last synced" reflects a live phone even when
+# there are no new calls. Separate from /calls/batch; touches only the caller's active device.
+@router.post("/sync/heartbeat")
+def sync_heartbeat(
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    synced_at = device_service.record_heartbeat(db, user)
+    if synced_at is None:  # no registered device yet — nothing to record
+        return {"status": "no_device", "synced_at": None}
+    return {"status": "ok", "synced_at": synced_at.astimezone(IST)}

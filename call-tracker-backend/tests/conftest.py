@@ -1,37 +1,362 @@
 """Test setup: point the app at a throwaway Postgres database before it's imported.
 
 The backend uses Postgres-only features (ON CONFLICT, FILTER, timezone()), so the
-tests need a real Postgres. By default they use a `call_tracker_test` database on
-the same server as DATABASE_URL (created if missing); set TEST_DATABASE_URL to use
-another. The dev database itself is never touched.
+tests need a real Postgres. They use ONLY the database named by TEST_DATABASE_URL
+(dropped and recreated on every run), which must be on a local host. .env is never read here: it
+holds the production DATABASE_URL, and the tests must never reach that server.
+
+With docker compose running:
+    TEST_DATABASE_URL=postgresql+psycopg2://dialync:dialync@localhost:5433/call_tracker_test
 """
 import os
 import sys
 
-from dotenv import dotenv_values
+import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BACKEND_DIR)
 
-_env = dotenv_values(os.path.join(BACKEND_DIR, ".env"))
-_base_url = os.getenv("DATABASE_URL") or _env.get("DATABASE_URL")
-_test_url = os.getenv("TEST_DATABASE_URL") or (
-    make_url(_base_url).set(database="call_tracker_test").render_as_string(hide_password=False)
-)
+# Hosts a test database may live on: this machine, or the compose `db` service.
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "host.docker.internal"}
 
-# Create the test database if it doesn't exist yet.
+_test_url = os.getenv("TEST_DATABASE_URL")
+if not _test_url:
+    pytest.exit(
+        "TEST_DATABASE_URL is not set. Point it at a local Postgres, e.g. "
+        "postgresql+psycopg2://dialync:dialync@localhost:5433/call_tracker_test",
+        returncode=2,
+    )
+
+# Set before anything from app/ is imported: env vars win over .env, so the
+# app's settings can only ever see the test database.
+os.environ["DATABASE_URL"] = _test_url
+os.environ["SECRET_KEY"] = "test-secret-key"
+
+from app.core.config import normalize_database_url  # noqa: E402
+
+# Same driver normalisation the app applies (postgres:// -> postgresql+psycopg2://).
+_test_url = normalize_database_url(_test_url)
 _target = make_url(_test_url)
+if _target.host not in LOCAL_HOSTS:
+    pytest.exit(
+        f"Refusing to run tests against non-local host {_target.host!r}. "
+        "TEST_DATABASE_URL must point at a local Postgres.",
+        returncode=2,
+    )
+if not (_target.database or "").endswith("_test"):
+    pytest.exit(
+        f"Refusing to use database {_target.database!r}: the test database name "
+        "must end in '_test' so a real database is never used by mistake.",
+        returncode=2,
+    )
+
+# Start from an empty test database every run, so the schema below is built
+# purely by the Alembic migrations (and the migrations themselves get tested).
 _admin = create_engine(_target.set(database="postgres"), isolation_level="AUTOCOMMIT")
 with _admin.connect() as conn:
-    exists = conn.execute(
-        text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": _target.database}
-    ).scalar()
-    if not exists:
-        conn.execute(text(f'CREATE DATABASE "{_target.database}"'))
+    conn.execute(text(f'DROP DATABASE IF EXISTS "{_target.database}" WITH (FORCE)'))
+    conn.execute(text(f'CREATE DATABASE "{_target.database}"'))
 _admin.dispose()
 
-# Env vars win over .env in pydantic-settings, so the app now uses the test DB.
-os.environ["DATABASE_URL"] = _test_url
-os.environ.setdefault("SECRET_KEY", "test-secret-key")
+# Build the schema exactly as production gets it: alembic upgrade head.
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+
+command.upgrade(Config(os.path.join(BACKEND_DIR, "alembic.ini")), "head")
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures for the API tests.
+#
+# These go through the real auth (real JWTs, no dependency overrides), so they
+# pin the behaviour of get_current_user / require_admin too. Imported here,
+# after the env vars above are set, so the app binds to the test database.
+# ---------------------------------------------------------------------------
+import io  # noqa: E402
+import uuid  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import main as app_main  # noqa: E402
+from app import models  # noqa: E402
+from app.core import rate_limit  # noqa: E402
+from app.core.constants import needs_recording  # noqa: E402
+from app.core.constants import IST  # noqa: E402
+from app.core.security import create_token, hash_password  # noqa: E402
+from app.db.session import SessionLocal, engine  # noqa: E402
+from app.services import connect_code as connect_code_service  # noqa: E402
+from app import storage  # noqa: E402
+from app.storage import FileNotFound, StorageBackend, StoredFile, StoredStream  # noqa: E402
+
+PASSWORD = "correct-horse-1"
+
+
+def _wipe_db():
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE recordings, calls, devices, users CASCADE"))
+
+
+def _reset_rate_limit():
+    for limiter in rate_limit.ALL:
+        limiter.clear()
+
+
+@pytest.fixture
+def clean_db():
+    """Empty tables and a fresh login throttle before (and after) the test,
+    so aggregate endpoints see only the test's own data."""
+    _wipe_db()
+    _reset_rate_limit()
+    yield
+    _wipe_db()
+    _reset_rate_limit()
+
+
+class FakeStorage(StorageBackend):
+    """In-memory storage backend."""
+
+    def __init__(self):
+        self.files: dict[str, tuple[bytes, str]] = {}  # key -> (data, content_type)
+        self.opened: list[io.BytesIO] = []  # bodies handed out by open()
+
+    def put(self, key, fileobj, content_type):
+        self.files[key] = (fileobj.read(), content_type)
+
+    def get(self, key):
+        if key not in self.files:
+            raise FileNotFound(key)  # what the real backends raise for a missing file
+        return StoredFile(*self.files[key])
+
+    def open(self, key):
+        if key not in self.files:
+            raise FileNotFound(key)
+        data, content_type = self.files[key]
+        body = io.BytesIO(data)
+        self.opened.append(body)  # tests check these get closed
+        return StoredStream(body, len(data), content_type)
+
+    def delete(self, key):
+        self.files.pop(key, None)
+
+    def exists(self, key):
+        return key in self.files
+
+
+@pytest.fixture(autouse=True)
+def fake_storage(monkeypatch):
+    """Every test gets a fake storage backend: no test can ever reach real storage."""
+    fake = FakeStorage()
+    monkeypatch.setattr(storage, "get_storage", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def api(clean_db):
+    app_main.app.dependency_overrides.clear()
+    return TestClient(app_main.app)
+
+
+@pytest.fixture(scope="session")
+def password_hash():
+    return hash_password(PASSWORD)  # bcrypt is slow: hash once per run
+
+
+def bearer(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def legacy_agent_token(user_id):
+    """The non-expiring, not-device-bound token agent password login used to
+    issue. Agents can no longer log in with a password, but such tokens may
+    still be on phones."""
+    return create_token(user_id=user_id, role="agent", expires_in=None)
+
+
+@pytest.fixture
+def make_user(clean_db, password_hash):
+    """Insert a user directly. Agents get a connect code, admins don't."""
+
+    def make(role="agent", name=None, email=None, with_password=True, is_active=True):
+        tag = uuid.uuid4().hex[:8]
+        db = SessionLocal()
+        try:
+            user = models.User(
+                name=name or f"{role.title()} {tag}",
+                email=email or f"{role}-{tag}@test.local",
+                password_hash=password_hash if with_password else None,
+                role=role,
+                is_active=is_active,
+                connect_code=connect_code_service.unique_code(db) if role == "agent" else None,
+            )
+            db.add(user)
+            db.commit()
+            return SimpleNamespace(
+                id=user.id, name=user.name, email=user.email, role=role,
+                connect_code=user.connect_code,
+                password=PASSWORD if with_password else None,
+            )
+        finally:
+            db.close()
+
+    return make
+
+
+@pytest.fixture
+def admin(make_user):
+    """An admin with a token exactly like /auth/login issues (12h expiry)."""
+    a = make_user(role="admin", name="Admin", email="admin@test.local")
+    a.token = create_token(user_id=a.id, role="admin")
+    a.headers = bearer(a.token)
+    return a
+
+
+@pytest.fixture
+def admin_headers(admin):
+    return admin.headers
+
+
+@pytest.fixture
+def new_agent(api, make_user):
+    """Create an agent and pair a phone with their connect code (the real
+    onboarding flow). Returns ids, connect code and the device-bound token."""
+
+    def make(name=None, **kw):
+        a = make_user(role="agent", name=name, **kw)
+        res = api.post("/devices/connect", json={
+            "connect_code": a.connect_code,
+            "device": {"brand": "samsung", "model": "SM-A15", "android_version": "14"},
+        })
+        assert res.status_code == 200, res.text
+        body = res.json()
+        a.token = body["access_token"]
+        a.headers = bearer(a.token)
+        a.device_id = body["device_id"]
+        return a
+
+    return make
+
+
+@pytest.fixture
+def agent(new_agent):
+    return new_agent(name="Asha")
+
+
+@pytest.fixture
+def agent_headers(agent):
+    return agent.headers
+
+
+def set_active(user_id, active):
+    db = SessionLocal()
+    db.query(models.User).filter(models.User.id == user_id).update({models.User.is_active: active})
+    db.commit()
+    db.close()
+
+
+def add_device(user_id, **fields):
+    """A bare device row (no pairing session), for users made with make_user."""
+    db = SessionLocal()
+    d = models.Device(user_id=user_id, **fields)
+    db.add(d)
+    db.commit()
+    device_id = d.id
+    db.close()
+    return device_id
+
+
+def add_call(agent, direction="outgoing", started_at=None, duration=60,
+             number="+919800000001", contact_name=None, status=None,
+             created_at=None, client_call_id=None, device_id=None, user_id=None):
+    """Insert a call directly (status defaults to what /calls/batch would set)."""
+    db = SessionLocal()
+    call = models.Call(
+        device_id=device_id or agent.device_id,
+        user_id=user_id or agent.id,
+        client_call_id=client_call_id or uuid.uuid4().hex,
+        phone_number=number,
+        contact_name=contact_name,
+        direction=direction,
+        started_at=started_at or datetime.now(timezone.utc) - timedelta(hours=2),
+        duration_sec=duration,
+        recording_status=status or ("pending" if duration > 0 and needs_recording(direction) else "not_needed"),
+    )
+    if created_at is not None:
+        call.created_at = created_at
+    db.add(call)
+    db.commit()
+    call_id = call.id
+    db.close()
+    return call_id
+
+
+def add_recording(call_id, storage_key, mime_type="audio/mp4", size=4):
+    db = SessionLocal()
+    db.add(models.Recording(call_id=call_id, storage_key=storage_key,
+                            mime_type=mime_type, size_bytes=size))
+    db.query(models.Call).filter(models.Call.id == call_id).update(
+        {models.Call.recording_status: "uploaded"})
+    db.commit()
+    db.close()
+
+
+def ist(y, mo, d, h=0, mi=0):
+    return datetime(y, mo, d, h, mi, tzinfo=IST)
+
+
+@pytest.fixture
+def sample_calls(new_agent):
+    """Two agents, five calls on fixed January 2026 dates (IST).
+
+    Used by the calls list / export / stats tests. Returns the agents and a
+    name -> call id map. c1 and c5 share a duration (sort tie-break)."""
+    asha = new_agent(name="Asha")
+    binu = new_agent(name="Binu")
+    ids = {
+        "c1": add_call(asha, "outgoing", ist(2026, 1, 10, 9, 0), 125, "+919800000001",
+                       "Ravi Kumar", status="uploaded"),
+        "c2": add_call(asha, "incoming", ist(2026, 1, 11, 10, 30), 30, "+919800000002", None),
+        "c3": add_call(asha, "missed", ist(2026, 1, 12, 11, 0), 0, "+919800000003",
+                       "50% Off_Shop"),
+        "c4": add_call(binu, "outgoing", ist(2026, 1, 13, 12, 0), 600, "+919800000004",
+                       '=HYPERLINK("x")', status="uploaded"),
+        "c5": add_call(binu, "incoming", ist(2026, 1, 14, 23, 45), 125, "+919811111111",
+                       "Meena"),
+    }
+    return SimpleNamespace(asha=asha, binu=binu, ids=ids)
+
+
+@pytest.fixture
+def fake_conversion(monkeypatch):
+    """Replace ffmpeg: fake_conversion(b"out") makes conversions produce b"out"
+    (an Exception instead makes them fail). Returns what each conversion was
+    given, as (input bytes, source extension)."""
+    from contextlib import contextmanager
+    import shutil
+    import tempfile
+    from app.services import audio_convert
+
+    def install(result):
+        seen = []
+
+        @contextmanager
+        def fake(source, ext):
+            seen.append((source.read(), ext))
+            if isinstance(result, Exception):
+                raise result
+            work = tempfile.mkdtemp(prefix="fake-convert-")
+            try:
+                path = os.path.join(work, "out.m4a")
+                with open(path, "wb") as f:
+                    f.write(result)
+                yield path
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+
+        monkeypatch.setattr(audio_convert, "converted_to_m4a", fake)
+        return seen
+
+    return install

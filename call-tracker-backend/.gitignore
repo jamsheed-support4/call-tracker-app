@@ -1,15 +1,25 @@
 # Secrets — never commit
 .env
+.env.*
+!.env.example
 
-# Python virtual environment
+# Python virtual environments
 venv/
+.venv/
 
 # Python cache
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Uploaded recordings (local files)
 recordings/
 
+# Android signing keystores
+*.jks
+
 # OS / editor junk
 .DS_Store
+
+# Schema-only dump of production (reference only)
+prod_schema.sql
