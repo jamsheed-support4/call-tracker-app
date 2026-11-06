@@ -319,6 +319,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
             total={total}
             busy={loading}
             onChange={setPage}
+            noun={total === 1 ? "call" : "calls"}
           />
         )}
       </Card>
