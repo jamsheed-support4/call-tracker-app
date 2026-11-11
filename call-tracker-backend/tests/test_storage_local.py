@@ -144,3 +144,8 @@ def test_put_streams_from_current_position(store):
     f.seek(5)
     store.put("k.m4a", f, "audio/mp4")
     assert store.get("k.m4a").data == b"keep"
+
+
+def test_cannot_presign(store):
+    store.put("a.m4a", io.BytesIO(b"x"), "audio/mp4")
+    assert store.presigned_url("a.m4a", 300) is None

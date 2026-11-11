@@ -3,7 +3,7 @@
 Services never pick a backend themselves: they call app.storage.get_storage().
 """
 from abc import ABC, abstractmethod
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO, NamedTuple, Optional
 
 
 class FileNotFound(Exception):
@@ -45,3 +45,10 @@ class StorageBackend(ABC):
     @abstractmethod
     def exists(self, key: str) -> bool:
         """Whether a file is stored under `key`."""
+
+    def presigned_url(self, key: str, expires_in: int) -> Optional[str]:
+        """A URL anyone can GET the file from for `expires_in` seconds, without
+        our credentials, or None if this backend can't make one (the caller
+        then serves the file itself). Does not check the file exists.
+        Not abstract: a backend that can't presign just keeps this default."""
+        return None
