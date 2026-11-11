@@ -6,8 +6,10 @@ real storage and playback, and "newest device wins" on re-pairing.
 
     python scripts/smoke_test.py --base-url https://<backend> --admin-email admin@example.com
     python scripts/smoke_test.py ... --test-too-large   # also checks the 413 path
+    python scripts/smoke_test.py ... --test-integration # also the CRM API + recording-url
 
-The admin password is asked for with getpass. Tokens and passwords are never
+The admin password (and, with --test-integration, the INTEGRATION_API_KEY) is
+asked for with getpass. Tokens and passwords are never
 printed. Stops at the first failure (exit code 1). The test agent and its calls
 and recordings are left in place: run this against staging, not production.
 """
@@ -57,11 +59,13 @@ def bearer(token: str) -> dict:
 
 
 class SmokeTest:
-    def __init__(self, base_url: str, admin_email: str, admin_password: str, too_large: bool):
+    def __init__(self, base_url: str, admin_email: str, admin_password: str, too_large: bool,
+                 integration_key: str = ""):
         self.client = httpx.Client(base_url=base_url.rstrip("/"), timeout=TIMEOUT)
         self.admin_email = admin_email
         self.admin_password = admin_password
         self.too_large = too_large
+        self.integration_key = integration_key
         self.results: list[tuple[str, bool, str]] = []
         # Filled in as the steps run.
         self.admin_token = ""
@@ -89,6 +93,9 @@ class SmokeTest:
             ("Admin playback, SHA-256 matches", self.step_playback),
             ("/recordings/pending no longer lists the uploaded call", self.step_pending),
         ]
+        if self.integration_key:
+            steps.append(("/integrations: call listed, recording-url plays, SHA-256 matches",
+                          self.step_integration))
         if self.too_large:
             steps.append((f"Upload {TOO_LARGE_BYTES:,} bytes -> 413, call leaves pending", self.step_too_large))
         steps += [
@@ -293,6 +300,33 @@ class SmokeTest:
         self.audio = b""  # free the 9 MB
         return f"{size:,} bytes, SHA-256 identical"
 
+    def step_integration(self):
+        key = {"X-API-Key": self.integration_key}
+        expect(self.client.get("/integrations/calls", headers=self.admin()), 401,
+               "/integrations/calls with an admin token")
+        body = expect(self.client.get("/integrations/calls", headers=key,
+                                      params={"agent_ids": self.agent_id}), 200, "/integrations/calls").json()
+        call = next((c for c in body["items"] if c["phone_raw"] == self.calls[0]["phone_number"]), None)
+        if call is None:
+            raise StepFailed("uploaded call not in /integrations/calls")
+        if not call["has_recording"]:
+            raise StepFailed("has_recording is false for the uploaded call")
+        link = expect(self.client.get(f"/integrations/calls/{call['id']}/recording-url", headers=key),
+                      200, "recording-url").json()
+        # Fetched like a browser would: no key, no token, not even our base URL.
+        digest, size = hashlib.sha256(), 0
+        with httpx.stream("GET", link["url"], timeout=UPLOAD_TIMEOUT) as resp:
+            if resp.status_code != 200:
+                resp.read()
+                raise StepFailed(f"recording-url: expected 200, got {reason(resp)}")
+            for chunk in resp.iter_bytes():
+                digest.update(chunk)
+                size += len(chunk)
+        if digest.hexdigest() != self.audio_sha:
+            raise StepFailed(f"SHA-256 mismatch ({size:,} bytes back, {UPLOAD_BYTES:,} sent)")
+        host = httpx.URL(link["url"]).host
+        return f"{size:,} bytes from {host}, SHA-256 identical, expires_in {link['expires_in']}s"
+
     def step_pending(self):
         pending = self.pending_ids(self.token_a)
         if self.uploaded_cid in pending:
@@ -351,6 +385,10 @@ def main() -> int:
         "--test-too-large", action="store_true",
         help=f"also upload {TOO_LARGE_BYTES:,} bytes and expect a 413",
     )
+    parser.add_argument(
+        "--test-integration", action="store_true",
+        help="also test /integrations/* (asks for INTEGRATION_API_KEY)",
+    )
     args = parser.parse_args()
 
     password = getpass.getpass(f"Admin password for {args.admin_email}: ")
@@ -358,8 +396,16 @@ def main() -> int:
         print("No password given.", file=sys.stderr)
         return 2
 
+    integration_key = ""
+    if args.test_integration:
+        integration_key = getpass.getpass("INTEGRATION_API_KEY: ")
+        if not integration_key:
+            print("No integration key given.", file=sys.stderr)
+            return 2
+
     print(f"Smoke test against {args.base_url}\n")
-    ok = SmokeTest(args.base_url, args.admin_email, password, args.test_too_large).run()
+    ok = SmokeTest(args.base_url, args.admin_email, password, args.test_too_large,
+                   integration_key).run()
     return 0 if ok else 1
 
 
