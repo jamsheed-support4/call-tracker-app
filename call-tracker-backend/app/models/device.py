@@ -1,5 +1,5 @@
 from sqlalchemy import Column, String, DateTime, ForeignKey, Index, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.db.session import Base
@@ -28,6 +28,10 @@ class Device(Base):
     registered_at = Column(DateTime(timezone=True), default=utcnow)
     # When a newer pairing replaced this phone. NULL = the user's active device.
     deactivated_at = Column(DateTime(timezone=True))
+    # What the phone last reported in /sync/heartbeat: {phone_calls:
+    # "dialer"|"cube", whatsapp_tracking, whatsapp_recording,
+    # notification_access}. NULL until it reports (old app versions never do).
+    recording_sources = Column(JSONB)
 
     user = relationship("User", back_populates="devices")
     calls = relationship("Call", back_populates="device")

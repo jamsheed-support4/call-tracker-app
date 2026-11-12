@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, String, Integer, DateTime, ForeignKey, UniqueConstraint, Index,
+    CheckConstraint, Column, String, Integer, DateTime, ForeignKey, UniqueConstraint, Index,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -27,6 +27,14 @@ class Call(Base):
     # however it was written; NULL when it isn't a valid number. Set by
     # /calls/batch (call_service), backfilled by migration 0003.
     phone_normalized = Column(String)
+    # 'phone' (the dialer's call log) or 'whatsapp'. Old app versions never
+    # send it, so their calls are 'phone'.
+    channel = Column(String, nullable=False, server_default="phone")
+    # WhatsApp only: how the call record was created, 'notification' or 'cube'.
+    source = Column(String)
+    # WhatsApp only: the app's own id for the call (client_call_id is then
+    # 'wa:' + client_key). NULL for phone calls.
+    client_key = Column(String)
 
     device = relationship("Device", back_populates="calls")
     user = relationship("User", back_populates="calls")
@@ -38,4 +46,8 @@ class Call(Base):
         Index("ix_calls_user_started", "user_id", "started_at"),
         Index("ix_calls_started", "started_at"),
         Index("ix_calls_phone_normalized", "phone_normalized"),
+        UniqueConstraint("device_id", "client_key", name="uq_device_client_key"),
+        Index("ix_calls_channel", "channel"),
+        CheckConstraint("channel IN ('phone', 'whatsapp')", name="ck_calls_channel"),
+        CheckConstraint("source IS NULL OR source IN ('notification', 'cube')", name="ck_calls_source"),
     )
