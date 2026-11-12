@@ -13,7 +13,7 @@ import io
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
 from sqlalchemy import DateTime, Integer, String, case, column, func, or_, update, values
@@ -23,10 +23,11 @@ from sqlalchemy.orm import Query, Session, joinedload
 from app import models
 from app.core.constants import (
     IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
-    needs_recording, needs_recording_sql,
+    needs_recording, needs_recording_sql, normalize_direction,
 )
 from app.core.phone import normalize_phone
 from app.services.device_service import DEVICE_NOT_ACTIVE
+from app.services.missed_callbacks import phone_key
 from app.services.errors import Forbidden, NotFound, Unauthorized, ValidationFailed
 from app.services.validation import canonical_uuid
 
@@ -58,10 +59,19 @@ BATCH_TOO_LARGE = (
 )
 
 
+# Two calls of one agent with the same number (last 10 digits) and type that
+# start this close together are the same real call (see _same_call_stored).
+DUPLICATE_WINDOW = timedelta(seconds=2)
+
+
 @dataclass
 class BatchResult:
     received: int               # calls sent in the batch (not how many were new)
     need_recording: list[str]   # client_call_ids whose recording we still want
+    # Sent calls not stored because the agent already has them under another
+    # device row or client_call_id (resend guard + same-call guard). A plain
+    # resend of this device's own call (same client_call_id) is not counted.
+    duplicates_skipped: int = 0
 
 
 def _safe_normalize_phone(raw: Any) -> Optional[str]:
@@ -118,13 +128,21 @@ def receive_batch(
     different phone's call with the same client_call_id has another start time
     and is stored.
 
+    And skipped: a call matching one the user already has stored (on any
+    device row, under another client_call_id) or sent earlier in this batch,
+    with the same phone number (last 10 digits), the same type, and a start
+    time within DUPLICATE_WINDOW. That is the same real call read again by a
+    reinstalled app, whose call log ids start over. A call this device already
+    stored under the same client_call_id is never skipped this way: it is the
+    plain resend handled by uq_device_call above.
+
     Raises Unauthorized(DEVICE_NOT_ACTIVE) for a device row that a newer
     pairing has replaced (only tokens without device claims get this far).
 
     need_recording is read from the stored rows after that, in batch order:
     every sent incoming/outgoing call whose recording is still wanted (any
     status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
-    Calls skipped by the resend guard are never in it.
+    Calls skipped by the resend or same-call guard are never in it.
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
@@ -149,15 +167,16 @@ def receive_batch(
     if not rows:
         return BatchResult(received=0, need_recording=[])
 
-    sent_before = _stored_on_other_devices(db, user_id, device_id, rows)
-    new_rows = [r for i, r in enumerate(rows) if i not in sent_before]
+    skipped = _stored_on_other_devices(db, user_id, device_id, rows)
+    skipped |= _same_call_stored(db, user_id, device_id, rows, skipped)
+    new_rows = [r for i, r in enumerate(rows) if i not in skipped]
     if new_rows:
         stmt = pg_insert(models.Call).values(new_rows).on_conflict_do_nothing(constraint="uq_device_call")
         db.execute(stmt)
         _gain_talk_time(db, device_id, new_rows)
     db.commit()
 
-    # Skipped resends are never asked for: their call lives on the old row.
+    # Skipped calls are never asked for: the call is stored under another row.
     client_ids = [r["client_call_id"] for r in new_rows]
     wanted = {
         cid for (cid,) in db.query(models.Call.client_call_id).filter(
@@ -170,6 +189,7 @@ def receive_batch(
     return BatchResult(
         received=len(rows),
         need_recording=[cid for cid in client_ids if cid in wanted],
+        duplicates_skipped=len(skipped),
     )
 
 
@@ -189,6 +209,71 @@ def _stored_on_other_devices(db: Session, user_id: str, device_id: str, rows: li
         .filter(models.Call.user_id == user_id, models.Call.device_id != device_id)
     )
     return {i for (i,) in matches}
+
+
+def _same_call_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    return phone_key(row["phone_number"]), normalize_direction(row["direction"])
+
+
+def _aware(t: datetime) -> datetime:
+    # Only for comparing sent times with each other; a naive time is read as UTC.
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _same_call_stored(
+    db: Session, user_id: str, device_id: str, rows: list[dict], skipped: set[int],
+) -> set[int]:
+    """Positions (in rows, ignoring those in skipped) of the sent calls that
+    are the same real call as one the user already has under another
+    (device_id, client_call_id), or as an earlier call in this batch: same
+    phone_key, same type, start times at most DUPLICATE_WINDOW apart. The
+    same-call guard in receive_batch.
+
+    A sent call already stored on this device under its own client_call_id is
+    never returned (it is a plain resend, left to ON CONFLICT and
+    _gain_talk_time), nor is a call repeated in the batch with the same
+    client_call_id."""
+    todo = [i for i in range(len(rows)) if i not in skipped]
+    if not todo:
+        return set()
+
+    # Stored calls near each sent call's time, found in the database (the
+    # times compare as instants there, and ix_calls_user_started is used);
+    # number and type are compared here, with the same helpers as everywhere.
+    sent = values(
+        column("i", Integer), column("started_at", DateTime(timezone=True)), name="sent",
+    ).data([(i, rows[i]["started_at"]) for i in todo])
+    nearby = (
+        db.query(sent.c.i, models.Call.device_id, models.Call.client_call_id,
+                 models.Call.phone_number, models.Call.direction)
+        .join(models.Call, models.Call.started_at.between(
+            sent.c.started_at - DUPLICATE_WINDOW, sent.c.started_at + DUPLICATE_WINDOW))
+        .filter(models.Call.user_id == user_id)
+    )
+    own_resend, matches_stored = set(), set()
+    for i, dev, cid, phone, direction in nearby:
+        row = rows[i]
+        if dev == device_id and cid == row["client_call_id"]:
+            own_resend.add(i)
+        elif _same_call_key(row) == (phone_key(phone), normalize_direction(direction)):
+            matches_stored.add(i)
+    dupes = matches_stored - own_resend
+
+    # Within the batch: keep the first of each set of same calls.
+    kept: dict[tuple[str, str], list[tuple[datetime, str]]] = {}
+    for i in todo:
+        if i in dupes:
+            continue
+        row = rows[i]
+        t, cid = _aware(row["started_at"]), row["client_call_id"]
+        earlier = kept.setdefault(_same_call_key(row), [])
+        if i not in own_resend and any(
+            other_cid != cid and abs(t - other_t) <= DUPLICATE_WINDOW for other_t, other_cid in earlier
+        ):
+            dupes.add(i)
+        else:
+            earlier.append((t, cid))
+    return dupes
 
 
 def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:

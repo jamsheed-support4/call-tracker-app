@@ -34,7 +34,11 @@ def receive_calls(
         ) from e
     except ServiceError as e:
         raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
-    return {"received": result.received, "need_recording": result.need_recording}
+    return {
+        "received": result.received,
+        "need_recording": result.need_recording,
+        "duplicates_skipped": result.duplicates_skipped,
+    }
 
 
 # Heartbeat: the app pings this so "last synced" reflects a live phone even when
