@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { getStats, getStatsSummary, ensureSession, isUnauthorized, type Stat, type StatsSummary } from "@/lib/api";
 import BarChart from "@/app/_components/BarChart";
 import Card from "@/app/_components/Card";
+import ChannelStats from "@/app/_components/ChannelStats";
 import StatCard from "@/app/_components/StatCard";
 import { ErrorState } from "@/app/_components/TableState";
 import { formatCount, formatDuration } from "@/app/_components/format";
@@ -95,6 +96,8 @@ export default function Dashboard() {
           }
         />
       </div>
+
+      <ChannelStats byChannel={summary?.by_channel} />
 
       <BarChart title="Calls per day" subtitle="Last 14 days" days={summary?.daily_counts ?? []} />
     </div>
