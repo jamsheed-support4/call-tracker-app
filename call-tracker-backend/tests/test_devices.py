@@ -274,7 +274,7 @@ def test_resend_guard_skips_call_already_stored_on_old_row(api, repaired):
         call("501", T2 + timedelta(minutes=5)),   # new
     ])
     assert res.status_code == 200
-    assert res.json() == {"received": 3, "need_recording": ["500", "501"], "duplicates_skipped": 1}
+    assert res.json() == {"received": 3, "need_recording": ["500", "501"], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == [("500", T2), ("501", T2 + timedelta(minutes=5))]
     assert calls_on(r.old_id) == [("500", T1)]
 
@@ -283,7 +283,7 @@ def test_resend_guard_matches_the_same_instant_in_any_offset(api, repaired):
     r = repaired
     same_time_in_ist = T1.astimezone(timezone(timedelta(hours=5, minutes=30)))
     res = batch(api, r.new, r.new_id, [call("500", same_time_in_ist)])
-    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1}
+    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == []
 
 
@@ -456,6 +456,6 @@ def test_reinstalled_phone_resending_with_new_ids_is_stored_once(api, repaired):
     comes back as "1", a second off. The same-call guard skips it."""
     r = repaired
     res = batch(api, r.new, r.new_id, [call("1", T1 + timedelta(seconds=1)), call("2", T2)])
-    assert res.json() == {"received": 2, "need_recording": ["2"], "duplicates_skipped": 1}
+    assert res.json() == {"received": 2, "need_recording": ["2"], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == [("2", T2)]
     assert calls_on(r.old_id) == [("500", T1)]

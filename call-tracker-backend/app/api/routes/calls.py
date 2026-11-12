@@ -38,6 +38,7 @@ def receive_calls(
         "received": result.received,
         "need_recording": result.need_recording,
         "duplicates_skipped": result.duplicates_skipped,
+        "need_recording_keys": result.need_recording_keys,
     }
 
 

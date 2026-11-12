@@ -1,18 +1,65 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+from app.core.constants import (
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, MAX_CONTACT_NAME_LENGTH, UNKNOWN_DIRECTION,
+    WHATSAPP_CLIENT_CALL_ID_PREFIX, normalize_direction,
+)
+
+Channel = Literal["phone", "whatsapp"]
+WhatsAppSource = Literal["notification", "cube"]
 
 
 # ---------- what the app sends us ----------
 
 class CallIn(BaseModel):
-    client_call_id: str
+    """One call in /calls/batch.
+
+    Old app versions (v1.1.x) send phone calls without `channel`; those are
+    taken exactly as before: channel 'phone', any direction, any or no number.
+
+    With `channel` sent, the one extra rule is that direction 'unknown' is
+    only allowed for WhatsApp. A WhatsApp call needs `client_key` (it has no
+    call-log id); its client_call_id is always 'wa:' + client_key, whatever was
+    sent. phone_number is optional for both channels (private numbers).
+    """
+    client_call_id: Optional[str] = None  # required for phone calls
     phone_number: Optional[str] = None
     contact_name: Optional[str] = None
     direction: str
     started_at: datetime
     duration_sec: int = 0
+    channel: Optional[Channel] = None     # None (old app) = phone
+    client_key: Optional[str] = None      # WhatsApp only: the app's id for the call
+    source: Optional[WhatsAppSource] = None  # WhatsApp only: how the record was made
+
+    @field_validator("contact_name")
+    @classmethod
+    def _cut_contact_name(cls, v: Optional[str]) -> Optional[str]:
+        # Cut, never rejected: a long name must not fail a sync.
+        return v[:MAX_CONTACT_NAME_LENGTH] if v is not None else None
+
+    @model_validator(mode="after")
+    def _channel_rules(self) -> "CallIn":
+        channel_sent = self.channel is not None
+        self.channel = self.channel or CHANNEL_PHONE
+        if self.channel == CHANNEL_WHATSAPP:
+            key = (self.client_key or "").strip()
+            if not key:
+                raise ValueError("client_key is required for WhatsApp calls")
+            self.client_key = key
+            self.client_call_id = WHATSAPP_CLIENT_CALL_ID_PREFIX + key
+        else:
+            if not self.client_call_id:
+                raise ValueError("client_call_id is required for phone calls")
+            # Only WhatsApp calls carry these.
+            self.client_key = None
+            self.source = None
+            if channel_sent and normalize_direction(self.direction) == UNKNOWN_DIRECTION:
+                raise ValueError("direction 'unknown' is only allowed for WhatsApp calls")
+        return self
 
 
 class BatchIn(BaseModel):

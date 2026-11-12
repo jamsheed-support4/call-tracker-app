@@ -315,10 +315,44 @@
         "type": "object"
       },
       "CallIn": {
+        "description": "One call in /calls/batch.\n\nOld app versions (v1.1.x) send phone calls without `channel`; those are\ntaken exactly as before: channel 'phone', any direction, any or no number.\n\nWith `channel` sent, the one extra rule is that direction 'unknown' is\nonly allowed for WhatsApp. A WhatsApp call needs `client_key` (it has no\ncall-log id); its client_call_id is always 'wa:' + client_key, whatever was\nsent. phone_number is optional for both channels (private numbers).",
         "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "phone",
+                  "whatsapp"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
           "client_call_id": {
-            "title": "Client Call Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Call Id"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "contact_name": {
             "anyOf": [
@@ -351,6 +385,21 @@
             ],
             "title": "Phone Number"
           },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "notification",
+                  "cube"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
@@ -358,7 +407,6 @@
           }
         },
         "required": [
-          "client_call_id",
           "direction",
           "started_at"
         ],

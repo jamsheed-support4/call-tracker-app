@@ -66,6 +66,20 @@ def is_missed_sql(column):
     return func.lower(func.trim(column)).in_(MISSED_DIRECTIONS)
 
 
+# Call channels (calls.channel). Calls from old app versions are phone calls.
+CHANNEL_PHONE = "phone"
+CHANNEL_WHATSAPP = "whatsapp"
+CHANNELS = (CHANNEL_PHONE, CHANNEL_WHATSAPP)
+# A WhatsApp call's client_call_id is this + its client_key. Call-log ids are
+# numbers, so the two can never collide on one device.
+WHATSAPP_CLIENT_CALL_ID_PREFIX = "wa:"
+# Type of a WhatsApp call found only through its Cube recording. Not missed,
+# its duration is talk time, and it never needs a recording (it came with one).
+UNKNOWN_DIRECTION = "unknown"
+# Longest contact_name stored; longer ones are cut.
+MAX_CONTACT_NAME_LENGTH = 255
+
+
 # Shortest password accepted anywhere passwords are set (admin change-password,
 # agent create/edit).
 MIN_PASSWORD_LENGTH = 8

@@ -45,7 +45,7 @@ def test_batch_stores_calls(api, agent):
         call("3", "missed", 12),
     ])
     assert res.status_code == 200
-    assert res.json() == {"received": 3, "need_recording": ["1"], "duplicates_skipped": 0}
+    assert res.json() == {"received": 3, "need_recording": ["1"], "duplicates_skipped": 0, "need_recording_keys": []}
 
     rows = stored(user_id=agent.id)
     assert [(r.client_call_id, r.direction, r.duration_sec, r.recording_status) for r in rows] == [
@@ -61,15 +61,15 @@ def test_batch_stores_calls(api, agent):
 def test_batch_empty(api, agent):
     res = batch(api, agent, [])
     assert res.status_code == 200
-    assert res.json() == {"received": 0, "need_recording": [], "duplicates_skipped": 0}
+    assert res.json() == {"received": 0, "need_recording": [], "duplicates_skipped": 0, "need_recording_keys": []}
 
 
 def test_batch_same_call_twice_is_stored_once(api, agent):
     first = batch(api, agent, [call("dup", "outgoing", 30)])
     second = batch(api, agent, [call("dup", "outgoing", 30)])
-    assert first.json() == {"received": 1, "need_recording": ["dup"], "duplicates_skipped": 0}
+    assert first.json() == {"received": 1, "need_recording": ["dup"], "duplicates_skipped": 0, "need_recording_keys": []}
     # "received" counts what was sent, not what was new.
-    assert second.json() == {"received": 1, "need_recording": ["dup"], "duplicates_skipped": 0}
+    assert second.json() == {"received": 1, "need_recording": ["dup"], "duplicates_skipped": 0, "need_recording_keys": []}
     assert len(stored(client_call_id="dup")) == 1
 
 
@@ -82,7 +82,7 @@ def test_resend_with_changed_fields_keeps_first_version(api, agent):
 
 def test_same_call_twice_in_one_batch_is_stored_once(api, agent):
     res = batch(api, agent, [call("d", "outgoing", 30), call("d", "outgoing", 30)])
-    assert res.json() == {"received": 2, "need_recording": ["d", "d"], "duplicates_skipped": 0}
+    assert res.json() == {"received": 2, "need_recording": ["d", "d"], "duplicates_skipped": 0, "need_recording_keys": []}
     assert len(stored(client_call_id="d")) == 1
 
 
@@ -100,7 +100,7 @@ def test_need_recording_skips_uploaded(api, agent, fake_storage):
                   files={"file": ("r1.m4a", b"abc", "audio/mp4")})
     assert up.status_code == 200
     res = batch(api, agent, [call("r1", "outgoing", 30), call("r2", "incoming", 40)])
-    assert res.json() == {"received": 2, "need_recording": ["r2"], "duplicates_skipped": 0}
+    assert res.json() == {"received": 2, "need_recording": ["r2"], "duplicates_skipped": 0, "need_recording_keys": []}
 
 
 def test_user_id_in_body_is_ignored(api, new_agent):
@@ -123,7 +123,7 @@ def test_voicemail_other_and_unknown_directions_need_no_recording(api, agent):
     sent = [call("v1", "voicemail", 30), call("o1", "Other", 30), call("u1", "answered_elsewhere", 30),
             call("e1", "", 30), call("k1", " Incoming ", 30)]
     res = batch(api, agent, sent)
-    assert res.json() == {"received": 5, "need_recording": ["k1"], "duplicates_skipped": 0}
+    assert res.json() == {"received": 5, "need_recording": ["k1"], "duplicates_skipped": 0, "need_recording_keys": []}
     # Not ring time: the duration is kept, only the recording is not wanted.
     assert {(r.client_call_id, r.duration_sec, r.recording_status) for r in stored(user_id=agent.id)} == {
         ("v1", 30, "not_needed"), ("o1", 30, "not_needed"), ("u1", 30, "not_needed"),
@@ -197,9 +197,9 @@ def test_batch_with_future_and_old_dates(api, agent):
 
 def test_resend_with_talk_time_asks_for_recording(api, agent):
     assert batch(api, agent, [call("z", "outgoing", 0)]).json() == {
-        "received": 1, "need_recording": [], "duplicates_skipped": 0}
+        "received": 1, "need_recording": [], "duplicates_skipped": 0, "need_recording_keys": []}
     assert batch(api, agent, [call("z", "outgoing", 45)]).json() == {
-        "received": 1, "need_recording": ["z"], "duplicates_skipped": 0}
+        "received": 1, "need_recording": ["z"], "duplicates_skipped": 0, "need_recording_keys": []}
     [row] = stored(client_call_id="z")
     assert (row.duration_sec, row.recording_status) == (45, "pending")
 
@@ -268,8 +268,8 @@ def at(seconds):
 def test_same_call_with_different_ids_is_stored_once(api, agent):
     first = batch(api, agent, [call("a1", "outgoing", 30)])
     second = batch(api, agent, [call("b7", "outgoing", 30)])
-    assert first.json() == {"received": 1, "need_recording": ["a1"], "duplicates_skipped": 0}
-    assert second.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1}
+    assert first.json() == {"received": 1, "need_recording": ["a1"], "duplicates_skipped": 0, "need_recording_keys": []}
+    assert second.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1, "need_recording_keys": []}
     assert [r.client_call_id for r in stored(user_id=agent.id)] == ["a1"]
 
 
@@ -299,7 +299,7 @@ def test_different_number_or_type_is_a_different_call(api, agent):
         call("other-type", "incoming"),
     ])
     assert res.json() == {"received": 2, "need_recording": ["other-number", "other-type"],
-                          "duplicates_skipped": 0}
+                          "duplicates_skipped": 0, "need_recording_keys": []}
     assert len(stored(user_id=agent.id)) == 3
 
 
@@ -310,7 +310,7 @@ def test_type_compares_ignoring_case_and_padding(api, agent):
 
 def test_same_call_twice_in_one_batch_with_different_ids_is_stored_once(api, agent):
     res = batch(api, agent, [call("x1", started_at=at(0)), call("x2", started_at=at(1))])
-    assert res.json() == {"received": 2, "need_recording": ["x1"], "duplicates_skipped": 1}
+    assert res.json() == {"received": 2, "need_recording": ["x1"], "duplicates_skipped": 1, "need_recording_keys": []}
     assert [r.client_call_id for r in stored(user_id=agent.id)] == ["x1"]
 
 
@@ -326,6 +326,152 @@ def test_plain_resend_is_not_a_skipped_duplicate(api, agent):
     not counted, still asked for its recording, and can gain talk time."""
     batch(api, agent, [call("r", "outgoing", 0)])
     res = batch(api, agent, [call("r", "outgoing", 40)])
-    assert res.json() == {"received": 1, "need_recording": ["r"], "duplicates_skipped": 0}
+    assert res.json() == {"received": 1, "need_recording": ["r"], "duplicates_skipped": 0, "need_recording_keys": []}
     [row] = stored(user_id=agent.id)
     assert (row.duration_sec, row.recording_status) == (40, "pending")
+
+
+# ---------- channels: phone (old and new app) and WhatsApp ----------
+
+def wa(key, direction="incoming", duration=60, **kw):
+    c = {
+        "channel": "whatsapp",
+        "client_key": key,
+        "direction": direction,
+        "started_at": kw.get("started_at", STARTED.isoformat()),
+        "duration_sec": duration,
+    }
+    c.update({k: v for k, v in kw.items() if k != "started_at"})
+    return c
+
+
+def test_old_app_payload_is_stored_as_before(api, agent):
+    # v1.1.x: no channel, a private number, a type outside the usual ones.
+    sent = [call("1", "outgoing", 30), call("2", "unknown", 30, phone_number=None)]
+    res = batch(api, agent, sent)
+    assert res.status_code == 200
+    assert res.json() == {"received": 2, "need_recording": ["1"], "duplicates_skipped": 0,
+                          "need_recording_keys": []}
+    assert [(r.client_call_id, r.channel, r.client_key, r.source, r.phone_number, r.direction)
+            for r in stored(user_id=agent.id)] == [
+        ("1", "phone", None, None, "+919800000001", "outgoing"),
+        ("2", "phone", None, None, None, "unknown"),
+    ]
+
+
+def test_phone_channel_sent_allows_no_number_but_not_unknown(api, agent):
+    ok = batch(api, agent, [{**call("1"), "channel": "phone", "phone_number": None}])
+    assert ok.status_code == 200
+    [row] = stored(user_id=agent.id)
+    assert (row.channel, row.phone_number) == ("phone", None)
+    for direction in ("unknown", " Unknown "):
+        bad = batch(api, agent, [{**call("2", direction), "channel": "phone"}])
+        assert bad.status_code == 422
+        assert "only allowed for WhatsApp" in bad.text
+
+
+def test_phone_call_drops_whatsapp_only_fields(api, agent):
+    assert batch(api, agent, [{**call("1"), "channel": "phone", "client_key": "k", "source": "cube"}]
+                 ).status_code == 200
+    [row] = stored(user_id=agent.id)
+    assert (row.client_call_id, row.client_key, row.source) == ("1", None, None)
+
+
+def test_unknown_channel_or_source_is_422(api, agent):
+    assert batch(api, agent, [{**call("1"), "channel": "sms"}]).status_code == 422
+    assert batch(api, agent, [wa("k", source="dialer")]).status_code == 422
+
+
+def test_whatsapp_call_needs_client_key(api, agent):
+    for key in (None, "", "  "):
+        assert batch(api, agent, [wa(key)]).status_code == 422
+    assert stored(user_id=agent.id) == []
+
+
+def test_whatsapp_call_is_stored_under_wa_prefix(api, agent):
+    res = batch(api, agent, [wa("abc-1", source="notification", contact_name="Asha",
+                                phone_number="918943379345", client_call_id="ignored")])
+    assert res.status_code == 200
+    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 0,
+                          "need_recording_keys": ["abc-1"]}
+    [row] = stored(user_id=agent.id)
+    assert (row.client_call_id, row.client_key, row.channel, row.source, row.contact_name,
+            row.phone_number, row.phone_normalized, row.recording_status) == (
+        "wa:abc-1", "abc-1", "whatsapp", "notification", "Asha",
+        "918943379345", "+918943379345", "pending")
+
+
+def test_whatsapp_number_is_optional_and_bad_numbers_never_fail(api, agent):
+    res = batch(api, agent, [wa("a"), wa("b", phone_number="not a number", started_at=at(60))])
+    assert res.status_code == 200
+    assert [(r.phone_number, r.phone_normalized) for r in stored(user_id=agent.id)] == [
+        (None, None), ("not a number", None)]
+
+
+def test_whatsapp_unknown_type_is_talk_time_without_recording_wanted(api, agent):
+    res = batch(api, agent, [wa("c1", "unknown", 45, source="cube")])
+    assert res.status_code == 200
+    assert res.json()["need_recording_keys"] == []
+    [row] = stored(user_id=agent.id)
+    assert (row.direction, row.duration_sec, row.recording_status) == ("unknown", 45, "not_needed")
+
+
+def test_whatsapp_missed_call_has_no_talk_time(api, agent):
+    batch(api, agent, [wa("m", "missed", 12)])
+    [row] = stored(user_id=agent.id)
+    assert (row.duration_sec, row.recording_status) == (0, "not_needed")
+
+
+def test_whatsapp_dedupe_by_client_key(api, agent):
+    first = batch(api, agent, [wa("k1", contact_name="First"), wa("k1", contact_name="Twice")])
+    again = batch(api, agent, [wa("k1", contact_name="Resent", started_at=at(300))])
+    assert first.status_code == again.status_code == 200
+    [row] = stored(user_id=agent.id)
+    assert (row.client_key, row.contact_name) == ("k1", "First")  # first version kept
+    assert again.json()["duplicates_skipped"] == 0  # a plain resend, not a skipped duplicate
+
+
+def test_same_client_key_on_different_devices_are_different_calls(api, new_agent):
+    a, b = new_agent(), new_agent()
+    batch(api, a, [wa("shared")])
+    batch(api, b, [wa("shared")])
+    assert len(stored(client_key="shared")) == 2
+
+
+def test_whatsapp_resent_with_talk_time_asks_for_recording(api, agent):
+    # The notification can arrive before the call ends: synced with 0 s first.
+    first = batch(api, agent, [wa("late", "outgoing", 0)])
+    assert first.json()["need_recording_keys"] == []
+    again = batch(api, agent, [wa("late", "outgoing", 95)])
+    assert again.json()["need_recording_keys"] == ["late"]
+    [row] = stored(user_id=agent.id)
+    assert (row.duration_sec, row.recording_status) == (95, "pending")
+
+
+def test_same_call_guard_skips_whatsapp(api, agent):
+    # Two WhatsApp calls with no number and the same type a second apart are
+    # different calls (different client_keys)...
+    res = batch(api, agent, [wa("w1", "missed", 0), wa("w2", "missed", 0, started_at=at(1))])
+    assert res.json()["duplicates_skipped"] == 0
+    # ...and a phone call with the same number, type and time as a WhatsApp
+    # call is not the same call, in either order.
+    batch(api, agent, [wa("w3", phone_number="+919800000001", started_at=at(100))])
+    res = batch(api, agent, [call("p1", "incoming", started_at=at(100))])
+    assert res.json()["duplicates_skipped"] == 0
+    batch(api, agent, [call("p2", "outgoing", started_at=at(200))])
+    res = batch(api, agent, [wa("w4", "outgoing", phone_number="+919800000001", started_at=at(200))])
+    assert res.json()["duplicates_skipped"] == 0
+    assert len(stored(user_id=agent.id)) == 6
+
+
+def test_mixed_batch_splits_need_recording_by_channel(api, agent):
+    res = batch(api, agent, [call("p1", "incoming", 30, started_at=at(0)), wa("w1", "outgoing", 30),
+                             call("p2", "outgoing", 30, started_at=at(60)), wa("w2", "incoming", 30)])
+    assert res.json()["need_recording"] == ["p1", "p2"]
+    assert res.json()["need_recording_keys"] == ["w1", "w2"]
+
+
+def test_long_contact_name_is_cut_not_rejected(api, agent):
+    res = batch(api, agent, [call("1", contact_name="x" * 300), wa("k", contact_name="y" * 256)])
+    assert res.status_code == 200
+    assert sorted(len(r.contact_name) for r in stored(user_id=agent.id)) == [255, 255]
