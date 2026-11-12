@@ -49,6 +49,11 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   local DB first, or run it inside the container (`docker compose exec api alembic ...`).
   `alembic/env.py` refuses any non-local host (anything but localhost/127.0.0.1/
   ::1/db/host.docker.internal) unless `ALLOW_PROD_MIGRATIONS=1` is set.
+- **Production is on Alembic** (stamped `0001_baseline` and upgraded on
+  6 Nov 2026). Every deploy runs `alembic upgrade head` via
+  `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
+  applies it to production. Current head: `0003_calls_phone_normalized`
+  (deployed 12 Nov 2026).
 
 ## How key things work (don't reinvent these)
 
@@ -91,6 +96,13 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Agent management:** admin can create / edit / enable-disable / delete
   agents. Delete is **blocked if the agent has calls** (returns 400) — use
   disable to keep history. `GET /admin/agents` includes a `call_count`.
+- **Integration API:** read-only `/integrations/*` endpoints for the CRM.
+  Protected by `INTEGRATION_API_KEY`, sent in the `X-API-Key` header, and
+  separate from admin/agent JWT auth: login tokens aren't accepted there, and
+  the key isn't accepted anywhere else. If the key is unset, the API returns 503.
+  The one exception is `GET /integrations/recordings/{id}`, which takes a
+  signed `?token=` instead of the key. The local dev key is
+  `local-dev-integration-key`.
 
 ## Guardrails — do NOT change unless the task explicitly asks
 
@@ -122,22 +134,14 @@ that way.
   leaves a `smoke-*@smoke-test.invalid` agent with calls behind, so don't point
   it at production.
 - Frontend: from `frontend`, `npm run dev` (http://localhost:3000).
-- Deploys are automatic on `git push` (Render for backend, Vercel for
+- Deploys are automatic when `main` changes (Render for backend, Vercel for
   frontend).
 
 ## Known production TODO (context, not current tasks)
 
-- Production is not on Alembic yet. Render currently starts the app with
-  `uvicorn main:app` (not the Dockerfile), so it does not run migrations at all.
-  To switch production over: run `alembic stamp 0001_baseline` against it once (with
-  `ALLOW_PROD_MIGRATIONS=1`)
-  (its schema already matches the baseline), then make Render run
-  `alembic upgrade head` before uvicorn (and set `ALLOW_PROD_MIGRATIONS=1` in
-  Render's env) (deploy via the Dockerfile, or put it in
-  the start command). Never run `upgrade head` on an unstamped production, or it
-  tries to create tables that already exist. Afterwards, delete
-  `app/db/migrations.py`, which is kept unused for reference.
-
+- `app/db/migrations.py` (pre-Alembic startup migrations) is no longer run by
+  the app, but `tests/test_unanswered_calls.py` still imports
+  `_migrate_unanswered_calls` from it. Remove both together when cleaning up.
 - Agent app tokens being made long-lived / "log in once" (in progress);
   admin tokens stay short (~12h).
 - Move storage from Supabase (1 GB free) to Cloudflare R2 / company storage
@@ -148,5 +152,15 @@ that way.
   (Gemini Flash).
 
 
-## Git
-- Commit and push directly to `main`. Don't create branches or pull requests unless I ask.
+## Git workflow
+
+Never commit directly to `main`.
+
+1. Create a feature branch from an up-to-date `main`
+   (`git checkout main && git pull`, then `git checkout -b <branch>`).
+2. Test locally in Docker (`docker compose up --build` plus the test suite).
+3. For backend changes, deploy the branch to staging
+   (`dialync-staging.onrender.com`) and check it there, e.g. with
+   `scripts/smoke_test.py`.
+4. Open a PR into `main`. Merging it makes Render auto-deploy production,
+   which runs the migrations.
