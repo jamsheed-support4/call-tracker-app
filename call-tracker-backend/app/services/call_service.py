@@ -22,7 +22,7 @@ from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
 from app.core.constants import (
-    CHANNEL_PHONE, CHANNEL_WHATSAPP, IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
     needs_recording, needs_recording_sql, normalize_direction,
 )
 from app.core.phone import normalize_phone
@@ -44,7 +44,9 @@ SORTABLE_CALL_COLUMNS = {
     "duration_sec": models.Call.duration_sec,
 }
 
-EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording"]
+# Channel and Contact name were added last, so earlier columns keep their positions.
+EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording",
+                 "Channel", "Contact name"]
 EXPORT_CHUNK = 500  # rows fetched from the DB (and written out) at a time
 
 
@@ -346,9 +348,11 @@ class CallFilters:
     search: Optional[str] = None                      # phone or contact substring
     start_date: Optional[datetime] = None             # inclusive; naive = IST
     end_date: Optional[datetime] = None               # inclusive; naive = IST
+    channel: Optional[str] = None                     # 'phone' / 'whatsapp'
 
     def apply(self, q: Query) -> Query:
-        """Add these filters to a query that selects from calls."""
+        """Add these filters to a query that selects from calls.
+        Raises ValidationFailed for a malformed user_id or an unknown channel."""
         if self.user_id:
             q = q.filter(models.Call.user_id == canonical_uuid(self.user_id, "user_id"))
         if self.direction:
@@ -367,6 +371,10 @@ class CallFilters:
             q = q.filter(models.Call.started_at >= as_ist(self.start_date))
         if self.end_date:
             q = q.filter(models.Call.started_at <= as_ist(self.end_date))
+        if self.channel:
+            if self.channel not in CHANNELS:
+                raise ValidationFailed(f"channel must be one of: {', '.join(CHANNELS)}")
+            q = q.filter(models.Call.channel == self.channel)
         return q
 
 
@@ -378,10 +386,11 @@ def filter_calls(
     search: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
+    channel: Optional[str] = None,
 ) -> Query:
     """Query of the calls matching the filters (unordered; add your own
     order_by / limit, or use list_calls for the dashboard's paging)."""
-    filters = CallFilters(user_id, direction, search, start_date, end_date)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
     return filters.apply(db.query(models.Call))
 
 
@@ -451,6 +460,8 @@ def export_row(call: models.Call, agent_name: Optional[str]) -> list[str]:
         call.direction or "",
         f"{sec // 60}:{sec % 60:02d}",
         "Yes" if call.recording_status == "uploaded" else "No",
+        call.channel or CHANNEL_PHONE,
+        call.contact_name or "",
     )]
 
 

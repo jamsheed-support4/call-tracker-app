@@ -79,6 +79,8 @@ class CallOut(BaseModel):
     duration_sec: int
     recording_status: str
     agent_name: Optional[str] = None
+    channel: str = CHANNEL_PHONE            # phone / whatsapp
+    source: Optional[str] = None            # WhatsApp: notification / cube
 
     model_config = ConfigDict(from_attributes=True)
 
