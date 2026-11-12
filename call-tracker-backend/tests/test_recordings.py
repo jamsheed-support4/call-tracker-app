@@ -345,7 +345,8 @@ def test_too_large_call_leaves_pending_and_need_recording(api, agent, limit):
     started = (now - timedelta(hours=1)).isoformat()
     batch = {"device_id": agent.device_id, "user_id": agent.id, "calls": [
         {"client_call_id": "big", "direction": "outgoing", "started_at": started, "duration_sec": 30},
-        {"client_call_id": "ok", "direction": "outgoing", "started_at": started, "duration_sec": 30},
+        {"client_call_id": "ok", "direction": "outgoing", "duration_sec": 30,
+         "started_at": (now - timedelta(minutes=30)).isoformat()},
     ]}
     res = api.post("/calls/batch", headers=agent.headers, json=batch)
     assert sorted(res.json()["need_recording"]) == ["big", "ok"]

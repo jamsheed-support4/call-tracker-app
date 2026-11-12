@@ -50,7 +50,8 @@ def test_connect_valid_code(api, make_user):
                                          "android_version": "13", "tracked_sim_id": "sim-1"})
     assert res.status_code == 200
     body = res.json()
-    assert set(body) == {"access_token", "token_type", "user", "device_id"}
+    assert set(body) == {"access_token", "token_type", "user", "device_id", "resume_from"}
+    assert body["resume_from"] is None  # a new agent: no calls yet
     assert body["token_type"] == "bearer"
     assert body["user"] == {"id": a.id, "name": "Asha", "email": a.email, "role": "agent"}
 
@@ -270,11 +271,11 @@ def test_resend_guard_skips_call_already_stored_on_old_row(api, repaired):
     res = batch(api, r.new, r.new_id, [
         call("500", T1),   # the same phone resending a call it sent before the re-pair
         call("500", T2),   # a different phone's call that reuses the id: genuinely new
-        call("501", T2),   # new
+        call("501", T2 + timedelta(minutes=5)),   # new
     ])
     assert res.status_code == 200
-    assert res.json() == {"received": 3, "need_recording": ["500", "501"]}
-    assert calls_on(r.new_id) == [("500", T2), ("501", T2)]
+    assert res.json() == {"received": 3, "need_recording": ["500", "501"], "duplicates_skipped": 1}
+    assert calls_on(r.new_id) == [("500", T2), ("501", T2 + timedelta(minutes=5))]
     assert calls_on(r.old_id) == [("500", T1)]
 
 
@@ -282,7 +283,7 @@ def test_resend_guard_matches_the_same_instant_in_any_offset(api, repaired):
     r = repaired
     same_time_in_ist = T1.astimezone(timezone(timedelta(hours=5, minutes=30)))
     res = batch(api, r.new, r.new_id, [call("500", same_time_in_ist)])
-    assert res.json() == {"received": 1, "need_recording": []}
+    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1}
     assert calls_on(r.new_id) == []
 
 
@@ -391,3 +392,70 @@ def test_heartbeat_without_device(api, make_user):
     res = api.post("/sync/heartbeat", headers=bearer(token))
     assert res.status_code == 200
     assert res.json() == {"status": "no_device", "synced_at": None}
+
+
+# ---------- resume after reconnect ----------
+
+def synced_agent(api, make_user, *started):
+    """An agent whose phone has synced one outgoing call at each of started."""
+    a = make_user(role="agent")
+    first = connect(api, a.connect_code).json()
+    calls = [call(f"c{i}", t) for i, t in enumerate(started)]
+    res = batch(api, bearer(first["access_token"]), first["device_id"], calls)
+    assert res.status_code == 200 and res.json()["duplicates_skipped"] == 0
+    return a
+
+
+def resume_from(body):
+    value = body["resume_from"]
+    t = datetime.fromisoformat(value)
+    assert t.tzinfo is not None, value  # always an ISO time with an offset
+    return t
+
+
+def test_connect_resumes_from_the_latest_call(api, make_user):
+    now = datetime.now(timezone.utc)
+    latest = now - timedelta(days=3, hours=2)
+    a = synced_agent(api, make_user, now - timedelta(days=10), latest, now - timedelta(days=5))
+    body = connect(api, a.connect_code).json()
+    assert resume_from(body) == latest
+    assert body["resume_from"].endswith("+05:30")  # IST, like the other agent endpoints
+
+
+def test_connect_resumes_at_most_30_days_back(api, make_user):
+    a = synced_agent(api, make_user, datetime.now(timezone.utc) - timedelta(days=60))
+    before = datetime.now(timezone.utc)
+    body = connect(api, a.connect_code).json()
+    after = datetime.now(timezone.utc)
+    assert before - timedelta(days=30) <= resume_from(body) <= after - timedelta(days=30)
+
+
+def test_connect_never_resumes_from_the_future(api, make_user):
+    # A phone whose clock ran ahead synced a call "tomorrow".
+    a = synced_agent(api, make_user, datetime.now(timezone.utc) + timedelta(days=1))
+    before = datetime.now(timezone.utc)
+    body = connect(api, a.connect_code).json()
+    assert before <= resume_from(body) <= datetime.now(timezone.utc)
+
+
+def test_connect_for_new_agent_has_null_resume_from(api, make_user):
+    a = make_user(role="agent")
+    assert connect(api, a.connect_code).json()["resume_from"] is None
+    # Pairing again changes nothing while there are still no calls.
+    assert connect(api, a.connect_code).json()["resume_from"] is None
+
+
+def test_resume_from_is_per_agent(api, make_user):
+    synced_agent(api, make_user, datetime.now(timezone.utc) - timedelta(days=1))
+    other = make_user(role="agent")
+    assert connect(api, other.connect_code).json()["resume_from"] is None
+
+
+def test_reinstalled_phone_resending_with_new_ids_is_stored_once(api, repaired):
+    """After a reinstall the call log ids start over: the old phone's call "500"
+    comes back as "1", a second off. The same-call guard skips it."""
+    r = repaired
+    res = batch(api, r.new, r.new_id, [call("1", T1 + timedelta(seconds=1)), call("2", T2)])
+    assert res.json() == {"received": 2, "need_recording": ["2"], "duplicates_skipped": 1}
+    assert calls_on(r.new_id) == [("2", T2)]
+    assert calls_on(r.old_id) == [("500", T1)]

@@ -57,4 +57,6 @@ def connect_device(
         "token_type": "bearer",
         "user": {"id": agent.id, "name": agent.name, "email": agent.email, "role": agent.role},
         "device_id": pairing.device.id,
+        # Where the app should start reading its call log; null = from now.
+        "resume_from": pairing.resume_from,
     }

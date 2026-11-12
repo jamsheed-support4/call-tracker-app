@@ -14,13 +14,15 @@ stays in the /devices/connect route.
 """
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
+from app.core.constants import IST
 from app.core.security import create_token
 from app.services import connect_code
 from app.services.errors import Unauthorized
@@ -32,6 +34,9 @@ INVALID_CONNECT_CODE = "Invalid or inactive connect code"
 # device, so the app can tell "re-pair me" from "bad token".
 DEVICE_NOT_ACTIVE = "This device is no longer the active device for this account"
 
+# Furthest back a newly paired phone is asked to resume syncing from.
+RESUME_MAX_LOOKBACK = timedelta(days=30)
+
 # The DB's one-active-device-per-user rule (see alembic 0002_one_active_device_per_user).
 ACTIVE_DEVICE_UNIQUE_INDEX = "uq_devices_user_active"
 
@@ -42,6 +47,7 @@ class Pairing:
     agent: models.User
     device: models.Device
     access_token: str
+    resume_from: Optional[datetime] = None  # see resume_from()
 
 
 def active_device_filter(user_id):
@@ -136,6 +142,27 @@ def _pair_new_device(db: Session, user: models.User, **fields) -> models.Device:
     return device
 
 
+def resume_from(db: Session, user_id, now: Optional[datetime] = None) -> Optional[datetime]:
+    """Where a newly paired phone should start reading its call log, so calls
+    made while the app wasn't syncing (reinstall, new phone) are not lost.
+
+    The start time of the agent's most recent stored call (on any of their
+    device rows), but never more than RESUME_MAX_LOOKBACK before now, and never
+    after now (a phone with its clock ahead can't push it into the future).
+    None if the agent has no calls yet: a new employee's phone starts from now
+    and never uploads their personal history. Returned in IST.
+    """
+    latest = (
+        db.query(func.max(models.Call.started_at))
+        .filter(models.Call.user_id == user_id)
+        .scalar()
+    )
+    if latest is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    return min(max(latest, now - RESUME_MAX_LOOKBACK), now).astimezone(IST)
+
+
 def connect_device(
     db: Session,
     code: Optional[str],
@@ -150,8 +177,8 @@ def connect_device(
     Raises Unauthorized (same message either way) for an unknown code or a
     disabled agent. On success the phone gets a new device row, which becomes
     the agent's active and current device ("newest device wins": the previous
-    row is deactivated and its phone's token stops validating), and a token
-    bound to that row and its session.
+    row is deactivated and its phone's token stops validating), a token
+    bound to that row and its session, and resume_from (see resume_from()).
     """
     agent = (
         db.query(models.User)
@@ -179,7 +206,8 @@ def connect_device(
         device_id=device.id,
         device_session=device.session_token,
     )
-    return Pairing(agent=agent, device=device, access_token=token)
+    return Pairing(agent=agent, device=device, access_token=token,
+                   resume_from=resume_from(db, agent.id))
 
 
 def record_heartbeat(db: Session, user: models.User) -> Optional[datetime]:
