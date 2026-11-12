@@ -1,18 +1,19 @@
 "use client";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { getCalls, exportCalls, getAgents, ensureSession, isUnauthorized, type Call, type Agent } from "@/lib/api";
+import CallContact from "@/app/_components/CallContact";
 import RecordingCell from "@/app/_components/RecordingCell";
 import Card from "@/app/_components/Card";
 import DateFilter, { dateLabel, type Preset } from "@/app/_components/DateFilter";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
-import FilterMenu, { type SortBy, type SortDir } from "@/app/_components/FilterMenu";
+import FilterMenu, { type ChannelFilter, type SortBy, type SortDir } from "@/app/_components/FilterMenu";
 import Icon from "@/app/_components/Icon";
 import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
-import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
 import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
 import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
@@ -31,24 +32,41 @@ const QUICK_RANGE_WORDS: Record<Exclude<QuickRange, null>, string> = {
   month: "this month",
 };
 
+const CHANNEL_WORDS: Record<ChannelFilter, string> = { all: "", phone: "phone ", whatsapp: "WhatsApp " };
+
+// ?channel=phone|whatsapp; anything else (or none) is all channels.
+function channelFromParam(v: string | null): ChannelFilter {
+  return v === "phone" || v === "whatsapp" ? v : "all";
+}
+
 // The count beside the heading, e.g. "1,284 calls this week", "37 incoming calls today",
-// "12 missed calls · 1 Nov – 5 Nov". With a search or agent filter it's just "8 calls".
+// "12 missed WhatsApp calls · 1 Nov – 5 Nov". With a search or agent filter it's just "8 calls".
 function callCountLabel(f: {
   total: number;
   direction: string;
+  channel: ChannelFilter;
   narrowed: boolean; // search or agent filter active
   quickRange: QuickRange;
   fromDate: string;
   toDate: string;
 }): string {
   const noun = f.total === 1 ? "call" : "calls";
-  const base = `${formatCount(f.total)} ${f.direction === "all" ? "" : `${f.direction} `}${noun}`;
+  const base = `${formatCount(f.total)} ${f.direction === "all" ? "" : `${f.direction} `}${CHANNEL_WORDS[f.channel]}${noun}`;
   if (f.narrowed || (!f.fromDate && !f.toDate)) return base;
   if (f.quickRange) return `${base} ${QUICK_RANGE_WORDS[f.quickRange]}`;
   return `${base} · ${dateLabel(null, f.fromDate, f.toDate)}`;
 }
 
-export default function CallLog() {
+// useSearchParams needs a Suspense boundary for the static build.
+export default function CallLogPage() {
+  return (
+    <Suspense fallback={null}>
+      <CallLog />
+    </Suspense>
+  );
+}
+
+function CallLog() {
   const [calls, setCalls] = useState<Call[]>([]);
   const [total, setTotal] = useState(0);
   // Set only when a fetch succeeds, so while the next one loads the old label stays
@@ -71,7 +89,19 @@ export default function CallLog() {
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetch below
 
-    const router = useRouter();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  // The channel lives in the URL (?channel=whatsapp), so a filtered view can be
+  // bookmarked or shared and survives a reload.
+  const channel = channelFromParam(searchParams.get("channel"));
+  const setChannel = (next: ChannelFilter) => {
+    const q = new URLSearchParams(searchParams.toString());
+    if (next === "all") q.delete("channel");
+    else q.set("channel", next);
+    const qs = q.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   // The same filter values the table query below sends, for the CSV export.
   const filterParams = {
@@ -80,6 +110,7 @@ export default function CallLog() {
     search: search || undefined,
     start_date: fromDate ? `${fromDate}T00:00:00+05:30` : undefined,
     end_date: toDate ? `${toDate}T23:59:59.999+05:30` : undefined,
+    channel: channel === "all" ? undefined : channel,
   };
 
   // Fetch with the auth header (a plain link can't send it), then save the blob.
@@ -171,6 +202,7 @@ export default function CallLog() {
       search: search || undefined,
       start_date: fromDate ? `${fromDate}T00:00:00+05:30` : undefined,
       end_date: toDate ? `${toDate}T23:59:59.999+05:30` : undefined,
+      channel: channel === "all" ? undefined : channel,
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
       sort_by: sortBy,
@@ -184,6 +216,7 @@ export default function CallLog() {
           callCountLabel({
             total: c.total,
             direction,
+            channel,
             narrowed: !!search || agentId !== "all",
             quickRange,
             fromDate,
@@ -202,12 +235,13 @@ export default function CallLog() {
     return () => {
       cancelled = true;
     };
-  }, [direction, agentId, search, fromDate, toDate, quickRange, page, sortBy, sortDir, retry, router]);
+  }, [direction, channel, agentId, search, fromDate, toDate, quickRange, page, sortBy, sortDir, retry, router]);
   // Back to an unfiltered view, from the empty state.
   const clearFilters = () =>
     changeFilter(() => {
       setDirection("all");
       setAgentId("all");
+      setChannel("all");
       setSearchInput(""); // cleared together, so the debounce effect has nothing to re-query
       setSearch("");
       setFromDate("");
@@ -216,14 +250,14 @@ export default function CallLog() {
     });
 
   const filtersActive =
-    direction !== "all" || agentId !== "all" || !!search || !!fromDate || !!toDate;
+    direction !== "all" || channel !== "all" || agentId !== "all" || !!search || !!fromDate || !!toDate;
 
   // Which preset tab reads as selected: the one that set the range, "all" when
   // there is no range at all, and nothing for a hand-picked range.
   const preset: Preset | null = quickRange ?? (!fromDate && !toDate ? "all" : null);
 
   // Secondary filters tucked behind the Filters button.
-  const activeFilterCount = agentId === "all" ? 0 : 1;
+  const activeFilterCount = (agentId === "all" ? 0 : 1) + (channel === "all" ? 0 : 1);
 
   return (
     <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
@@ -280,6 +314,8 @@ export default function CallLog() {
             agentId={agentId}
             activeCount={activeFilterCount}
             onAgentChange={(v) => changeFilter(() => setAgentId(v))}
+            channel={channel}
+            onChannelChange={(v) => changeFilter(() => setChannel(v))}
             sortBy={sortBy}
             sortDir={sortDir}
             onSortFieldChange={changeSortField}
@@ -334,11 +370,11 @@ export default function CallLog() {
                   {calls.map((c) => (
                     <Tr key={c.id}>
                       <Td>
-                        <Stacked primary={c.contact_name || "Unknown"} secondary={c.phone_number || "—"} />
+                        <CallContact call={c} />
                       </Td>
                       <Td className="text-muted">{c.agent_name || "—"}</Td>
                       <Td>
-                        <DirectionBadge direction={c.direction} />
+                        <DirectionBadge direction={c.direction} channel={c.channel} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
                       <Td className="text-muted">{formatCallDuration(c)}</Td>

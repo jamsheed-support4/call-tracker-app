@@ -1,6 +1,6 @@
 "use client";
 
-import type { Agent } from "@/lib/api";
+import type { Agent, Channel } from "@/lib/api";
 import Button from "./Button";
 import Icon from "./Icon";
 import Popover from "./Popover";
@@ -8,6 +8,13 @@ import Select from "./Select";
 
 export type SortBy = "started_at" | "duration_sec";
 export type SortDir = "asc" | "desc";
+export type ChannelFilter = "all" | Channel;
+
+const CHANNEL_OPTIONS: { value: ChannelFilter; label: string }[] = [
+  { value: "all", label: "All channels" },
+  { value: "phone", label: "Phone" },
+  { value: "whatsapp", label: "WhatsApp" },
+];
 
 const SORT_FIELDS: { value: SortBy; label: string }[] = [
   { value: "started_at", label: "Time" },
@@ -34,6 +41,8 @@ export default function FilterMenu({
   agentId,
   activeCount,
   onAgentChange,
+  channel,
+  onChannelChange,
   sortBy,
   sortDir,
   onSortFieldChange,
@@ -45,6 +54,8 @@ export default function FilterMenu({
   agentId: string;
   activeCount: number;
   onAgentChange: (agentId: string) => void;
+  channel: ChannelFilter;
+  onChannelChange: (channel: ChannelFilter) => void;
   sortBy: SortBy;
   sortDir: SortDir;
   onSortFieldChange: (sortBy: SortBy) => void;
@@ -107,6 +118,13 @@ export default function FilterMenu({
             { value: "all", label: "All agents" },
             ...agents.map((a) => ({ value: String(a.id), label: a.name })),
           ]}
+        />
+
+        <Select
+          label="Channel"
+          value={channel}
+          onChange={(v) => onChannelChange(v as ChannelFilter)}
+          options={CHANNEL_OPTIONS}
         />
 
         <Button
