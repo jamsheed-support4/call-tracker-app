@@ -293,8 +293,26 @@
       "Body_upload_recording_recordings_upload_post": {
         "properties": {
           "client_call_id": {
-            "title": "Client Call Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Call Id"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "device_id": {
             "title": "Device Id",
@@ -308,7 +326,6 @@
         },
         "required": [
           "device_id",
-          "client_call_id",
           "file"
         ],
         "title": "Body_upload_recording_recordings_upload_post",
@@ -835,9 +852,24 @@
       },
       "PendingRecordingOut": {
         "properties": {
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
           "client_call_id": {
             "title": "Client Call Id",
             "type": "string"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "contact_name": {
             "anyOf": [
@@ -883,7 +915,9 @@
           "phone_number",
           "contact_name",
           "started_at",
-          "duration_sec"
+          "duration_sec",
+          "channel",
+          "client_key"
         ],
         "title": "PendingRecordingOut",
         "type": "object"
@@ -2336,6 +2370,7 @@
     },
     "/recordings/upload": {
       "post": {
+        "description": "Attach audio to a call already synced from this device, found by\nclient_call_id (phone calls, and every old app version) or by client_key\n(WhatsApp calls; client_key wins if both are sent). The call may have been\nsynced any time before: a WhatsApp call synced from its notification gets\nits Cube recording later this way.",
         "operationId": "upload_recording_recordings_upload_post",
         "requestBody": {
           "content": {

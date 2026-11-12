@@ -16,11 +16,16 @@ from conftest import add_call, add_recording
 
 
 def upload(api, agent, client_call_id, filename="rec.m4a", data=b"audio-bytes",
-           content_type="audio/mp4", device_id=None):
+           content_type="audio/mp4", device_id=None, client_key=None):
+    form = {"device_id": device_id or agent.device_id}
+    if client_call_id is not None:
+        form["client_call_id"] = client_call_id
+    if client_key is not None:
+        form["client_key"] = client_key
     return api.post(
         "/recordings/upload",
         headers=agent.headers,
-        data={"device_id": device_id or agent.device_id, "client_call_id": client_call_id},
+        data=form,
         files={"file": (filename, data, content_type)},
     )
 
@@ -203,7 +208,9 @@ def test_pending_lists_only_calls_missing_audio(api, agent, new_agent):
     assert res.status_code == 200
     body = res.json()
     assert [p["client_call_id"] for p in body] == ["p-new", "p-nf", "p-old"]  # newest first
-    assert set(body[2]) == {"client_call_id", "phone_number", "contact_name", "started_at", "duration_sec"}
+    assert set(body[2]) == {"client_call_id", "phone_number", "contact_name", "started_at", "duration_sec",
+                            "channel", "client_key"}
+    assert (body[2]["channel"], body[2]["client_key"]) == ("phone", None)
     assert body[2]["phone_number"] == "+911"
     assert body[2]["contact_name"] == "Ravi"
     assert body[2]["duration_sec"] == 40
@@ -408,3 +415,74 @@ def test_streamed_playback_from_local_disk(api, admin, agent, monkeypatch, tmp_p
     res = api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers)
     assert (res.content, res.headers["content-length"], res.headers["content-type"]) \
         == (data, str(len(data)), "audio/mpeg")
+
+
+# ---------- WhatsApp calls ----------
+
+def wa_batch(api, agent, key, direction="incoming", duration=60, **kw):
+    started = kw.pop("started_at", datetime.now(timezone.utc) - timedelta(hours=1))
+    return api.post("/calls/batch", headers=agent.headers, json={
+        "device_id": agent.device_id, "user_id": agent.id,
+        "calls": [{"channel": "whatsapp", "client_key": key, "direction": direction,
+                   "started_at": started.isoformat(), "duration_sec": duration, **kw}],
+    })
+
+
+def test_late_cube_recording_attaches_to_synced_whatsapp_call(api, admin, agent, fake_storage, fake_conversion):
+    # Synced first from the notification; Cube's .amr turns up minutes later.
+    seen = fake_conversion(b"converted")
+    assert wa_batch(api, agent, "k-1", source="notification").json()["need_recording_keys"] == ["k-1"]
+    [pending] = api.get("/recordings/pending", headers=agent.headers).json()
+    assert (pending["channel"], pending["client_key"], pending["client_call_id"]) == ("whatsapp", "k-1", "wa:k-1")
+
+    res = upload(api, agent, None, client_key="k-1", filename="Cube_WhatsApp_123.amr", data=b"amr",
+                 content_type="audio/amr")
+    assert res.status_code == 200
+    assert seen == [(b"amr", ".amr")]  # the same AMR conversion as dialer recordings
+    db = SessionLocal()
+    call = db.query(models.Call).filter(models.Call.client_key == "k-1").one()
+    call_id, status = call.id, call.recording_status
+    db.close()
+    assert status == "uploaded"
+    assert fake_storage.files == {f"{call_id}.m4a": (b"converted", "audio/mp4")}
+    assert api.get("/recordings/pending", headers=agent.headers).json() == []
+    assert wa_batch(api, agent, "k-1").json()["need_recording_keys"] == []  # resend: no longer wanted
+    assert api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers).content == b"converted"
+
+
+def test_recording_attaches_to_whatsapp_call_with_no_talk_time_yet(api, agent, fake_storage):
+    # Synced with 0 s (not_needed) or as 'unknown': an upload still attaches.
+    wa_batch(api, agent, "z", "outgoing", 0)
+    wa_batch(api, agent, "u", "unknown", 30, source="cube")
+    for key in ("z", "u"):
+        assert upload(api, agent, None, client_key=key).status_code == 200
+    db = SessionLocal()
+    assert {c.recording_status for c in db.query(models.Call).all()} == {"uploaded"}
+    db.close()
+
+
+def test_upload_by_wa_client_call_id_also_works(api, agent, fake_storage):
+    wa_batch(api, agent, "k-2")
+    assert upload(api, agent, "wa:k-2").status_code == 200
+
+
+def test_client_key_wins_over_client_call_id(api, agent, fake_storage):
+    call_id = add_call(agent, client_call_id="c-1")
+    wa_batch(api, agent, "k-3")
+    assert upload(api, agent, "c-1", client_key="k-3").status_code == 200
+    assert call_status(call_id) == "pending"
+
+
+def test_upload_unknown_client_key_is_404(api, agent, fake_storage):
+    add_call(agent, client_call_id="k-4")  # a phone call whose id happens to equal the key
+    res = upload(api, agent, None, client_key="k-4")
+    assert res.status_code == 404
+    assert fake_storage.files == {}
+
+
+@pytest.mark.parametrize("form", [{}, {"client_key": "  "}, {"client_call_id": ""}])
+def test_upload_without_call_id_or_key_is_422(api, agent, fake_storage, form):
+    res = api.post("/recordings/upload", headers=agent.headers,
+                   data={"device_id": agent.device_id, **form}, files={"file": ("a.m4a", b"x", "audio/mp4")})
+    assert res.status_code == 422
+    assert fake_storage.files == {}

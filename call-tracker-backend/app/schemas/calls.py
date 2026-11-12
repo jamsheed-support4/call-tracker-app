@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from app.core.constants import (
     CHANNEL_PHONE, CHANNEL_WHATSAPP, MAX_CONTACT_NAME_LENGTH, UNKNOWN_DIRECTION,
-    WHATSAPP_CLIENT_CALL_ID_PREFIX, normalize_direction,
+    normalize_direction, whatsapp_client_call_id,
 )
 
 Channel = Literal["phone", "whatsapp"]
@@ -50,7 +50,7 @@ class CallIn(BaseModel):
             if not key:
                 raise ValueError("client_key is required for WhatsApp calls")
             self.client_key = key
-            self.client_call_id = WHATSAPP_CLIENT_CALL_ID_PREFIX + key
+            self.client_call_id = whatsapp_client_call_id(key)
         else:
             if not self.client_call_id:
                 raise ValueError("client_call_id is required for phone calls")

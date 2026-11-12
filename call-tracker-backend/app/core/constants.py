@@ -73,6 +73,10 @@ CHANNELS = (CHANNEL_PHONE, CHANNEL_WHATSAPP)
 # A WhatsApp call's client_call_id is this + its client_key. Call-log ids are
 # numbers, so the two can never collide on one device.
 WHATSAPP_CLIENT_CALL_ID_PREFIX = "wa:"
+def whatsapp_client_call_id(client_key: str) -> str:
+    return WHATSAPP_CLIENT_CALL_ID_PREFIX + client_key
+
+
 # Type of a WhatsApp call found only through its Cube recording. Not missed,
 # its duration is talk time, and it never needs a recording (it came with one).
 UNKNOWN_DIRECTION = "unknown"
