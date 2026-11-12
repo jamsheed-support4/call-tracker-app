@@ -2,7 +2,8 @@
 
 Walks the real phone + admin flows over HTTP: login, agent creation, pairing,
 heartbeat, call sync (with duplicate-proofing), a multipart recording upload to
-real storage and playback, and "newest device wins" on re-pairing.
+real storage and playback, a WhatsApp call (sync by client_key, late upload by
+client_key, dedupe on resend), and "newest device wins" on re-pairing.
 
     python scripts/smoke_test.py --base-url https://<backend> --admin-email admin@example.com
     python scripts/smoke_test.py ... --test-too-large   # also checks the 413 path
@@ -28,6 +29,7 @@ COLD_START_SECONDS = 90         # Render free instances can take this long to wa
 TIMEOUT = httpx.Timeout(30.0)
 UPLOAD_TIMEOUT = httpx.Timeout(300.0)
 UPLOAD_BYTES = 9 * 1024 * 1024  # big enough to need a multipart upload to S3
+WA_UPLOAD_BYTES = 256 * 1024    # the WhatsApp pass only needs a small file
 TOO_LARGE_BYTES = 50_000_001    # one byte over the default MAX_UPLOAD_BYTES
 DEVICE_NOT_ACTIVE = "no longer the active device"
 
@@ -78,6 +80,9 @@ class SmokeTest:
         self.answered_ids: list[str] = []
         self.uploaded_cid = ""
         self.other_cid = ""
+        self.wa_payload: dict = {}
+        self.wa_key = ""
+        self.wa_call_id = ""
 
     # ---------- runner ----------
 
@@ -92,10 +97,16 @@ class SmokeTest:
             (f"Upload {UPLOAD_BYTES:,}-byte .mp3", self.step_upload),
             ("Admin playback, SHA-256 matches", self.step_playback),
             ("/recordings/pending no longer lists the uploaded call", self.step_pending),
+            ("WhatsApp call (no number, incoming) synced by client_key, listed as whatsapp",
+             self.step_wa_sync),
+            ("WhatsApp recording uploaded by client_key, playback SHA-256 matches", self.step_wa_upload),
         ]
         if self.integration_key:
-            steps.append(("/integrations: call listed, recording-url plays, SHA-256 matches",
-                          self.step_integration))
+            steps += [
+                ("/integrations: call listed, recording-url plays, SHA-256 matches", self.step_integration),
+                ("/integrations/calls?channel=whatsapp returns the WhatsApp call", self.step_wa_integration),
+            ]
+        steps.append(("WhatsApp resend of the same call is deduped", self.step_wa_resend))
         if self.too_large:
             steps.append((f"Upload {TOO_LARGE_BYTES:,} bytes -> 413, call leaves pending", self.step_too_large))
         steps += [
@@ -140,11 +151,25 @@ class SmokeTest:
     def admin(self) -> dict:
         return bearer(self.admin_token)
 
-    def admin_calls(self) -> dict:
+    def admin_calls(self, **params) -> dict:
         resp = self.client.get(
-            "/admin/calls", params={"user_id": self.agent_id, "limit": 100}, headers=self.admin(),
+            "/admin/calls", params={"user_id": self.agent_id, "limit": 100, **params}, headers=self.admin(),
         )
         return expect(resp, 200, "GET /admin/calls").json()
+
+    def playback_sha(self, call_id: str) -> tuple[str, int]:
+        """SHA-256 and size of a call's recording as the dashboard streams it."""
+        digest, size = hashlib.sha256(), 0
+        with self.client.stream(
+            "GET", f"/admin/calls/{call_id}/recording", headers=self.admin(), timeout=UPLOAD_TIMEOUT,
+        ) as resp:
+            if resp.status_code != 200:
+                resp.read()
+                raise StepFailed(f"playback: expected 200, got {reason(resp)}")
+            for chunk in resp.iter_bytes():
+                digest.update(chunk)
+                size += len(chunk)
+        return digest.hexdigest(), size
 
     def pending_ids(self, token: str) -> set:
         resp = self.client.get("/recordings/pending", headers=bearer(token))
@@ -285,17 +310,8 @@ class SmokeTest:
         if call["recording_status"] != "uploaded":
             raise StepFailed(f"recording_status {call['recording_status']!r}, expected 'uploaded'")
 
-        digest, size = hashlib.sha256(), 0
-        with self.client.stream(
-            "GET", f"/admin/calls/{call['id']}/recording", headers=self.admin(), timeout=UPLOAD_TIMEOUT,
-        ) as resp:
-            if resp.status_code != 200:
-                resp.read()
-                raise StepFailed(f"playback: expected 200, got {reason(resp)}")
-            for chunk in resp.iter_bytes():
-                digest.update(chunk)
-                size += len(chunk)
-        if digest.hexdigest() != self.audio_sha:
+        sha, size = self.playback_sha(call["id"])
+        if sha != self.audio_sha:
             raise StepFailed(f"SHA-256 mismatch ({size:,} bytes back, {UPLOAD_BYTES:,} sent)")
         self.audio = b""  # free the 9 MB
         return f"{size:,} bytes, SHA-256 identical"
@@ -334,6 +350,86 @@ class SmokeTest:
         if self.other_cid not in pending:
             raise StepFailed("the other answered call (not uploaded) is missing from pending")
         return "uploaded call gone, the other answered call still pending"
+
+    # ---------- WhatsApp ----------
+
+    def step_wa_sync(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        self.wa_key = f"smoke-wa-{now.strftime('%Y%m%d%H%M%S')}"
+        self.wa_payload = {"device_id": self.device_a, "user_id": self.agent_id, "calls": [{
+            "channel": "whatsapp", "client_key": self.wa_key, "source": "notification",
+            "direction": "incoming", "started_at": (now - timedelta(minutes=5)).isoformat(),
+            "duration_sec": 48,
+        }]}
+        resp = self.client.post("/calls/batch", headers=bearer(self.token_a), json=self.wa_payload)
+        body = expect(resp, 200, "POST /calls/batch (WhatsApp)").json()
+        keys, need = body.get("need_recording_keys"), body.get("need_recording")
+        if keys != [self.wa_key] or need != []:
+            raise StepFailed(f"need_recording_keys {keys!r} / need_recording {need!r}, "
+                             f"expected [{self.wa_key!r}] / []")
+
+        page = self.admin_calls(channel="whatsapp")
+        if page["total"] != 1:
+            raise StepFailed(f"admin sees {page['total']} WhatsApp calls for the agent, expected 1")
+        call = page["items"][0]
+        got = (call["channel"], call["direction"], call["phone_number"], call["source"])
+        if got != ("whatsapp", "incoming", None, "notification"):
+            raise StepFailed(f"WhatsApp call listed as {got}")
+        self.wa_call_id = call["id"]
+        if self.admin_calls(channel="phone")["total"] != 3:
+            raise StepFailed("channel=phone no longer shows exactly the 3 phone calls")
+
+        pending = expect(self.client.get("/recordings/pending", headers=bearer(self.token_a)), 200,
+                         "GET /recordings/pending").json()
+        if not any(p.get("client_key") == self.wa_key and p.get("channel") == "whatsapp" for p in pending):
+            raise StepFailed("WhatsApp call not in /recordings/pending with its client_key")
+        return f"client_key {self.wa_key}, listed as whatsapp/incoming, no number, pending"
+
+    def step_wa_upload(self):
+        audio = os.urandom(WA_UPLOAD_BYTES)
+        resp = self.client.post(
+            "/recordings/upload", headers=bearer(self.token_a),
+            data={"device_id": self.device_a, "client_key": self.wa_key},
+            files={"file": (f"{self.wa_key}.m4a", audio, "audio/mp4")}, timeout=UPLOAD_TIMEOUT,
+        )
+        body = expect(resp, 200, "POST /recordings/upload by client_key").json()
+        if body.get("size_bytes") != WA_UPLOAD_BYTES:
+            raise StepFailed(f"server stored {body.get('size_bytes')} bytes, sent {WA_UPLOAD_BYTES}")
+        [call] = self.admin_calls(channel="whatsapp")["items"]
+        if call["recording_status"] != "uploaded":
+            raise StepFailed(f"recording_status {call['recording_status']!r}, expected 'uploaded'")
+        sha, size = self.playback_sha(self.wa_call_id)
+        if sha != hashlib.sha256(audio).hexdigest():
+            raise StepFailed(f"SHA-256 mismatch ({size:,} bytes back, {WA_UPLOAD_BYTES:,} sent)")
+        return f"{size:,} bytes, SHA-256 identical"
+
+    def step_wa_integration(self):
+        key = {"X-API-Key": self.integration_key}
+        body = expect(self.client.get("/integrations/calls", headers=key, params={
+            "agent_ids": self.agent_id, "channel": "whatsapp"}), 200,
+            "/integrations/calls?channel=whatsapp").json()
+        ids = [c["id"] for c in body["items"]]
+        if ids != [self.wa_call_id]:
+            raise StepFailed(f"channel=whatsapp returned {len(ids)} calls, expected only the WhatsApp call")
+        call = body["items"][0]
+        got = (call["channel"], call["type"], call["phone"], call["has_recording"])
+        if got != ("whatsapp", "incoming", None, True):
+            raise StepFailed(f"integration item (channel, type, phone, has_recording) = {got}")
+        phone = expect(self.client.get("/integrations/calls", headers=key, params={
+            "agent_ids": self.agent_id, "channel": "phone"}), 200, "/integrations/calls?channel=phone").json()
+        if self.wa_call_id in {c["id"] for c in phone["items"]}:
+            raise StepFailed("the WhatsApp call is also returned for channel=phone")
+        return "exactly the WhatsApp call, has_recording true; not in channel=phone"
+
+    def step_wa_resend(self):
+        resp = self.client.post("/calls/batch", headers=bearer(self.token_a), json=self.wa_payload)
+        body = expect(resp, 200, "resend of the WhatsApp call").json()
+        if body.get("need_recording_keys") != []:
+            raise StepFailed(f"resend still asks for the recording: {body.get('need_recording_keys')!r}")
+        page = self.admin_calls(channel="whatsapp")
+        if page["total"] != 1:
+            raise StepFailed(f"admin sees {page['total']} WhatsApp calls after resend, expected 1")
+        return "still 1 WhatsApp call, recording no longer asked for"
 
     def step_too_large(self):
         if self.other_cid not in self.pending_ids(self.token_a):
