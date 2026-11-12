@@ -25,7 +25,8 @@ playback_router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 _STATUS = {ValidationFailed: 422, NotFound: 404, Unavailable: 503, Unauthorized: 401}
 
-CallType = Literal["incoming", "outgoing", "missed", "rejected"]
+CallType = Literal["incoming", "outgoing", "missed", "rejected", "unknown"]
+Channel = Literal["phone", "whatsapp"]
 
 
 def _http_error(e: ServiceError) -> HTTPException:
@@ -44,13 +45,15 @@ def list_calls(
     date_from: Optional[date] = Query(default=None, description="YYYY-MM-DD, inclusive, India time"),
     date_to: Optional[date] = Query(default=None, description="YYYY-MM-DD, inclusive, India time"),
     call_type: Optional[CallType] = None,
+    channel: Optional[Channel] = Query(default=None, description="phone or whatsapp; both when omitted"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=integration_service.DEFAULT_PAGE_SIZE, ge=1,
                            le=integration_service.MAX_PAGE_SIZE),
     db: Session = Depends(get_db),
 ):
     try:
-        query = integration_service.CallQuery.from_params(agent_ids, phones, date_from, date_to, call_type)
+        query = integration_service.CallQuery.from_params(
+            agent_ids, phones, date_from, date_to, call_type, channel)
         rows, total = integration_service.list_calls(db, query, page=page, page_size=page_size)
     except ServiceError as e:
         raise _http_error(e) from e

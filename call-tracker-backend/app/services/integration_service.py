@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app import models
 from app.core import config
-from app.core.constants import IST
+from app.core.constants import CHANNELS, IST
 from app.core.phone import normalize_phone
 from app.services import recording_service
 from app.services.call_service import call_order
@@ -31,7 +31,8 @@ MAX_PAGE_SIZE = 200
 # Most values one comma-separated filter (agent_ids, phones) may hold.
 MAX_FILTER_VALUES = 200
 # The call types the API filters on (calls.direction, trimmed, any case).
-CALL_TYPES = ("incoming", "outgoing", "missed", "rejected")
+# 'unknown': WhatsApp calls known only from their Cube recording.
+CALL_TYPES = ("incoming", "outgoing", "missed", "rejected", "unknown")
 # How long a recording link works, in seconds.
 RECORDING_URL_TTL = 300
 
@@ -99,10 +100,13 @@ class CallQuery:
     date_from: Optional[date] = None           # inclusive, India date
     date_to: Optional[date] = None             # inclusive, India date
     call_type: Optional[str] = None            # one of CALL_TYPES
+    channel: Optional[str] = None              # one of CHANNELS; None = both
 
     def __post_init__(self):
         if self.call_type is not None and self.call_type not in CALL_TYPES:
             raise ValidationFailed(f"call_type must be one of: {', '.join(CALL_TYPES)}")
+        if self.channel is not None and self.channel not in CHANNELS:
+            raise ValidationFailed(f"channel must be one of: {', '.join(CHANNELS)}")
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValidationFailed("date_from must not be after date_to")
 
@@ -114,9 +118,10 @@ class CallQuery:
         date_from: Optional[date] = None,
         date_to: Optional[date] = None,
         call_type: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> "CallQuery":
         """From the API's raw query values (comma-separated lists)."""
-        return cls(parse_agent_ids(agent_ids), parse_phones(phones), date_from, date_to, call_type)
+        return cls(parse_agent_ids(agent_ids), parse_phones(phones), date_from, date_to, call_type, channel)
 
     def conditions(self) -> list:
         conds = []
@@ -131,6 +136,8 @@ class CallQuery:
             conds.append(models.Call.started_at < ist_day_start(self.date_to + timedelta(days=1)))
         if self.call_type:
             conds.append(func.lower(func.trim(models.Call.direction)) == self.call_type)
+        if self.channel:
+            conds.append(models.Call.channel == self.channel)
         return conds
 
 

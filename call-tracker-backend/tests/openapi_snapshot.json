@@ -885,6 +885,21 @@
           "agent": {
             "$ref": "#/components/schemas/IntegrationCallAgent"
           },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "contact_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Name"
+          },
           "duration_sec": {
             "title": "Duration Sec",
             "type": "integer"
@@ -944,7 +959,9 @@
           "type",
           "started_at",
           "duration_sec",
-          "has_recording"
+          "has_recording",
+          "channel",
+          "contact_name"
         ],
         "title": "IntegrationCallOut",
         "type": "object"
@@ -2352,7 +2369,8 @@
                     "incoming",
                     "outgoing",
                     "missed",
-                    "rejected"
+                    "rejected",
+                    "unknown"
                   ],
                   "type": "string"
                 },
@@ -2361,6 +2379,28 @@
                 }
               ],
               "title": "Call Type"
+            }
+          },
+          {
+            "description": "phone or whatsapp; both when omitted",
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "phone",
+                    "whatsapp"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "phone or whatsapp; both when omitted",
+              "title": "Channel"
             }
           },
           {
