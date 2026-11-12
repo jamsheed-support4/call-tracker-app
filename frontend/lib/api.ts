@@ -9,12 +9,27 @@ export type Call = {
   duration_sec: number;
   recording_status: string;
   agent_name: string | null;
+  // Absent from backends older than the WhatsApp release: treat as "phone".
+  channel?: Channel;
+  source?: string | null; // WhatsApp: "notification" / "cube"
 };
+
+export type Channel = "phone" | "whatsapp";
+
+// Calls, talk time and missed (missed or rejected) calls for one channel.
+export type ChannelTotals = {
+  total_calls: number;
+  total_minutes: number;
+  missed_calls: number;
+};
+
+export type ByChannel = Record<Channel, ChannelTotals>;
 
 export type Stat = {
   user_id: string;
   total_calls: number;
   total_minutes: number;
+  by_channel?: ByChannel; // absent from backends older than the WhatsApp release
 };
 
 // --- token storage (kept in the browser) ---
@@ -152,6 +167,7 @@ export async function getCalls(params: {
   search?: string;
   start_date?: string; // ISO datetime with offset, inclusive
   end_date?: string; // ISO datetime with offset, inclusive
+  channel?: Channel;
   limit?: number;
   offset?: number;
   sort_by?: "started_at" | "duration_sec";
@@ -163,6 +179,7 @@ export async function getCalls(params: {
   if (params.search) q.set("search", params.search);
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
+  if (params.channel) q.set("channel", params.channel);
   if (params.limit) q.set("limit", String(params.limit));
   if (params.offset) q.set("offset", String(params.offset));
   if (params.sort_by) q.set("sort_by", params.sort_by);
@@ -179,6 +196,7 @@ export async function exportCalls(params: {
   search?: string;
   start_date?: string;
   end_date?: string;
+  channel?: Channel;
 }): Promise<Blob | null> {
   const q = new URLSearchParams();
   if (params.direction) q.set("direction", params.direction);
@@ -186,6 +204,7 @@ export async function exportCalls(params: {
   if (params.search) q.set("search", params.search);
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
+  if (params.channel) q.set("channel", params.channel);
   const res = await apiFetch(`/admin/calls/export?${q.toString()}`);
   if (!res.ok) throw new Error("Export failed");
   if (res.status === 204) return null;
@@ -204,6 +223,7 @@ export type StatsSummary = {
   avg_duration_seconds: number;
   missed_calls: number;
   missed_call_rate: number; // fraction 0..1
+  by_channel?: ByChannel; // the totals above split by channel
   daily_counts: { date: string; count: number }[]; // last 14 days, oldest first
 };
 
@@ -315,6 +335,24 @@ export type AgentHealth = {
   last_synced_at: string | null; // ISO with +05:30 offset
   last_call_at: string | null;
   sync_badge: SyncBadge;
+  // The fields above cover phone calls; these are the same for WhatsApp calls.
+  // All absent from backends older than the WhatsApp release.
+  whatsapp_answered_calls?: number;
+  whatsapp_recordings?: number;
+  whatsapp_missing?: number;
+  whatsapp_uploading?: number;
+  whatsapp_coverage?: number | null;
+  whatsapp_recording_badge?: RecordingBadge;
+  recording_sources?: RecordingSources | null; // the active phone's last report; null if never
+};
+
+// What the agent's active phone tracks and records, as its app last reported.
+// Each field is absent when the app didn't report it.
+export type RecordingSources = {
+  phone_calls?: "dialer" | "cube"; // who records phone calls
+  whatsapp_tracking?: boolean; // WhatsApp calls are synced
+  whatsapp_recording?: boolean; // WhatsApp calls are recorded (Cube ACR)
+  notification_access?: boolean; // the app may read notifications
 };
 
 export type HealthReport = {
