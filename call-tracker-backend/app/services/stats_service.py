@@ -25,7 +25,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Query, Session
 
 from app import models
-from app.core.constants import IST, as_ist, is_missed_sql, talk_seconds_sql
+from app.core.constants import CHANNELS, IST, as_ist, is_missed_sql, talk_seconds_sql
 from app.services import missed_callbacks
 from app.services.errors import ValidationFailed
 
@@ -72,6 +72,42 @@ def _scoped(
     return q
 
 
+# ---------- per channel ----------
+
+@dataclass
+class ChannelTotals:
+    total_calls: int = 0
+    total_minutes: float = 0.0   # talk time; missed/rejected/blocked add 0
+    missed_calls: int = 0        # missed or rejected
+
+
+def _channel_rows(q: Query, *group_by) -> Query:
+    """q (selecting from calls) with, per group_by + channel: calls, talk
+    seconds and missed calls."""
+    Call = models.Call
+    talk = talk_seconds_sql(Call.direction, Call.duration_sec)
+    return q.add_columns(
+        Call.channel.label("channel"),
+        func.count(Call.id).label("calls"),
+        func.coalesce(func.sum(talk), 0).label("seconds"),
+        func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
+    ).group_by(*group_by, Call.channel)
+
+
+def _by_channel(rows) -> dict[str, ChannelTotals]:
+    """{"phone": ChannelTotals, "whatsapp": ChannelTotals} from _channel_rows
+    rows; a channel without calls is all zeros."""
+    out = {}
+    for channel in CHANNELS:
+        mine = [r for r in rows if r.channel == channel]
+        out[channel] = ChannelTotals(
+            total_calls=sum(r.calls for r in mine),
+            total_minutes=round(sum(r.seconds for r in mine) / 60, 1),
+            missed_calls=sum(r.missed for r in mine),
+        )
+    return out
+
+
 # ---------- /admin/stats ----------
 
 def agent_totals(
@@ -82,23 +118,23 @@ def agent_totals(
     agent_id: Optional[uuid.UUID] = None,
     now: Optional[datetime] = None,
 ) -> list[dict]:
-    """Calls and talk time per agent (only agents with calls in range).
-    Missed, rejected and blocked calls add 0 seconds."""
+    """Calls and talk time per agent (only agents with calls in range), in
+    total and by_channel ({"phone": ..., "whatsapp": ...}, each with
+    total_calls, total_minutes, missed_calls). Missed, rejected and blocked
+    calls add 0 seconds."""
     Call = models.Call
-    talk = talk_seconds_sql(Call.direction, Call.duration_sec)
-    q = db.query(
-        Call.user_id,
-        func.count(Call.id).label("total_calls"),
-        func.coalesce(func.sum(talk), 0).label("total_seconds"),
-    )
-    rows = _scoped(q, since, until, agent_id, now).group_by(Call.user_id).all()
+    rows = _channel_rows(_scoped(db.query(Call.user_id), since, until, agent_id, now), Call.user_id).all()
+    per_user: dict[str, list] = {}
+    for r in rows:
+        per_user.setdefault(r.user_id, []).append(r)
     return [
         {
-            "user_id": r.user_id,
-            "total_calls": r.total_calls,
-            "total_minutes": round(r.total_seconds / 60, 1),
+            "user_id": user_id,
+            "total_calls": sum(r.calls for r in mine),
+            "total_minutes": round(sum(r.seconds for r in mine) / 60, 1),
+            "by_channel": {ch: vars(t) for ch, t in _by_channel(mine).items()},
         }
-        for r in rows
+        for user_id, mine in per_user.items()
     ]
 
 
@@ -118,6 +154,7 @@ class CallTotals:
     avg_duration_seconds: float      # over calls with talk time > 0; 0 if none
     missed_calls: int
     missed_call_rate: float          # fraction 0..1 (missed ÷ total); 0 if no calls
+    by_channel: dict[str, ChannelTotals]  # "phone" / "whatsapp"
 
 
 @dataclass
@@ -153,6 +190,8 @@ def call_totals(
     ), since, until, agent_id, now).one()
     total = totals.total or 0
     missed = totals.missed or 0
+    by_channel = _by_channel(_channel_rows(
+        _scoped(db.query().select_from(Call), since, until, agent_id, now)).all())
 
     top = (
         _scoped(
@@ -172,6 +211,7 @@ def call_totals(
         avg_duration_seconds=round(float(totals.avg_duration or 0), 1),
         missed_calls=missed,
         missed_call_rate=round(missed / total, 4) if total else 0.0,
+        by_channel=by_channel,
     )
 
 

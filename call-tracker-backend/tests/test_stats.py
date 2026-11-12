@@ -18,12 +18,36 @@ def get(api, admin, path, **params):
     return res.json()
 
 
+NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0}
+
+
+# /admin/health fields for an agent with no WhatsApp calls and no reported sources.
+NO_WHATSAPP_HEALTH = {
+    "whatsapp_answered_calls": 0, "whatsapp_recordings": 0, "whatsapp_missing": 0,
+    "whatsapp_uploading": 0, "whatsapp_coverage": None, "whatsapp_recording_badge": "no_calls",
+    "recording_sources": None,
+}
+
+
+def phone_only(rows):
+    """/admin/stats rows of a dataset with only phone calls, by_channel checked
+    (phone holds the totals, whatsapp is empty) and removed."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        ch = r.pop("by_channel")
+        assert ch["whatsapp"] == NO_WHATSAPP
+        assert (ch["phone"]["total_calls"], ch["phone"]["total_minutes"]) == (r["total_calls"], r["total_minutes"])
+        out.append(r)
+    return out
+
+
 # ---------- /admin/stats ----------
 
 def test_stats_per_agent_totals(api, admin, sample_calls):
     s = sample_calls
     body = get(api, admin, "/admin/stats")
-    assert sorted(body, key=lambda r: r["total_calls"]) == [
+    assert sorted(phone_only(body), key=lambda r: r["total_calls"]) == [
         {"user_id": s.binu.id, "total_calls": 2, "total_minutes": 12.1},  # 725 s
         {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6},   # 155 s
     ]
@@ -71,7 +95,9 @@ def test_summary_known_dataset(api, admin, new_agent, fixed_clock):
 
     body = get(api, admin, "/admin/stats/summary")
     assert set(body) == {"total_calls", "top_caller", "avg_duration_seconds", "missed_calls",
-                         "missed_call_rate", "daily_counts"}
+                         "missed_call_rate", "by_channel", "daily_counts"}
+    assert body["by_channel"] == {"phone": {"total_calls": 8, "total_minutes": 3.0, "missed_calls": 3},
+                                  "whatsapp": NO_WHATSAPP}
     assert body["total_calls"] == 8
     # 4 calls each: tie broken by name.
     assert body["top_caller"] == {"user_id": asha.id, "name": "Asha", "call_count": 4}
@@ -110,6 +136,7 @@ def test_summary_empty(api, admin):
     assert {k: v for k, v in body.items() if k != "daily_counts"} == {
         "total_calls": 0, "top_caller": None, "avg_duration_seconds": 0.0,
         "missed_calls": 0, "missed_call_rate": 0.0,
+        "by_channel": {"phone": NO_WHATSAPP, "whatsapp": NO_WHATSAPP},
     }
     assert [d["count"] for d in body["daily_counts"]] == [0] * 14
 
@@ -256,7 +283,7 @@ def test_future_dated_calls_are_not_counted(api, admin, new_agent):
     add_call(a, "outgoing", now + timedelta(days=2), 600, "9000000002", status="uploaded")
     add_call(a, "missed", now + timedelta(hours=3), 0, "9000000003")
 
-    assert get(api, admin, "/admin/stats") == [
+    assert phone_only(get(api, admin, "/admin/stats")) == [
         {"user_id": a.id, "total_calls": 1, "total_minutes": 2.0}]
     s = get(api, admin, "/admin/stats/summary")
     assert (s["total_calls"], s["missed_calls"], s["avg_duration_seconds"],
@@ -343,19 +370,19 @@ def test_health_known_dataset(api, admin, new_agent, make_user):
     assert times(a) == {"last_synced_at": now - timedelta(hours=30), "last_call_at": asha_last_call}
     assert a == {"user_id": asha.id, "name": "Asha", "answered_calls": 4, "recordings": 3,
                  "missing": 1, "uploading": 1, "coverage": 0.75, "recording_badge": "low",
-                 "sync_badge": "stale"}
+                 "sync_badge": "stale", **NO_WHATSAPP_HEALTH}
 
     b = agents["Binu"]
     assert times(b) == {"last_synced_at": binu_seen, "last_call_at": binu_last_call}
     assert b == {"user_id": binu.id, "name": "Binu", "answered_calls": 5, "recordings": 5,
                  "missing": 0, "uploading": 0, "coverage": 1.0, "recording_badge": "good",
-                 "sync_badge": "critical"}
+                 "sync_badge": "critical", **NO_WHATSAPP_HEALTH}
 
     assert agents["Chitra"] == {
         "user_id": agents["Chitra"]["user_id"], "name": "Chitra", "answered_calls": 0,
         "recordings": 0, "missing": 0, "uploading": 0, "coverage": None,
         "recording_badge": "no_calls", "last_synced_at": None, "last_call_at": None,
-        "sync_badge": "no_data",
+        "sync_badge": "no_data", **NO_WHATSAPP_HEALTH,
     }
 
     e = agents["Esha"]
@@ -411,3 +438,67 @@ def test_recording_badge(answered, recordings, badge):
 def test_sync_badge(age, badge):
     now = datetime.now(timezone.utc)
     assert sync_badge(None if age is None else now - age, now) == badge
+
+
+# ---------- WhatsApp calls in stats and health ----------
+
+def test_stats_split_by_channel(api, admin, new_agent):
+    a, b = new_agent(name="Asha"), new_agent(name="Binu")
+    add_call(a, "outgoing", duration=120)
+    add_call(a, "missed", duration=0)
+    add_call(a, "incoming", duration=60, channel="whatsapp", client_key="w1")
+    add_call(a, "missed", duration=9, channel="whatsapp", client_key="w2")  # ring time: not talk time
+    add_call(a, "unknown", duration=30, channel="whatsapp", client_key="w3", source="cube")  # talk, not missed
+    add_call(b, "outgoing", duration=600, channel="whatsapp", client_key="w4")
+
+    rows = {r["user_id"]: r for r in get(api, admin, "/admin/stats")}
+    assert rows[a.id] == {"user_id": a.id, "total_calls": 5, "total_minutes": 3.5, "by_channel": {
+        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1},
+        "whatsapp": {"total_calls": 3, "total_minutes": 1.5, "missed_calls": 1}}}
+    assert rows[b.id] == {"user_id": b.id, "total_calls": 1, "total_minutes": 10.0, "by_channel": {
+        "phone": NO_WHATSAPP,
+        "whatsapp": {"total_calls": 1, "total_minutes": 10.0, "missed_calls": 0}}}
+
+    s = get(api, admin, "/admin/stats/summary")
+    assert (s["total_calls"], s["missed_calls"], s["missed_call_rate"]) == (6, 2, 0.3333)
+    assert s["avg_duration_seconds"] == 202.5  # (120 + 60 + 30 + 600) / 4
+    assert s["by_channel"] == {
+        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1},
+        "whatsapp": {"total_calls": 4, "total_minutes": 11.5, "missed_calls": 1}}
+    assert sum(d["count"] for d in s["daily_counts"]) == 6  # the trend counts both channels
+
+
+def test_health_coverage_split_by_channel(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    old = datetime.now(timezone.utc) - timedelta(hours=3)  # past the upload grace period
+    add_call(a, "outgoing", duration=60, status="uploaded", created_at=old)
+    add_call(a, "incoming", duration=60, created_at=old)  # phone: missing
+    add_call(a, "incoming", duration=60, status="uploaded", created_at=old, channel="whatsapp", client_key="w1")
+    add_call(a, "outgoing", duration=60, created_at=old, channel="whatsapp", client_key="w2")  # missing
+    add_call(a, "outgoing", duration=60, channel="whatsapp", client_key="w3")  # fresh: uploading
+    add_call(a, "unknown", duration=30, status="uploaded", created_at=old,
+             channel="whatsapp", client_key="w4", source="cube")  # not an answered call
+    add_call(a, "missed", duration=0, channel="whatsapp", client_key="w5")
+    sources = {"phone_calls": "dialer", "whatsapp_tracking": True, "whatsapp_recording": True,
+               "notification_access": False}
+    assert api.post("/sync/heartbeat", headers=a.headers,
+                    json={"recording_sources": sources}).status_code == 200
+
+    [h] = get(api, admin, "/admin/health")["agents"]
+    assert (h["answered_calls"], h["recordings"], h["missing"], h["uploading"], h["coverage"],
+            h["recording_badge"]) == (2, 1, 1, 0, 0.5, "low")
+    assert (h["whatsapp_answered_calls"], h["whatsapp_recordings"], h["whatsapp_missing"],
+            h["whatsapp_uploading"], h["whatsapp_coverage"], h["whatsapp_recording_badge"]) == (
+        2, 1, 1, 1, 0.5, "low")
+    assert h["recording_sources"] == sources
+    assert h["sync_badge"] == "active"
+
+
+def test_health_reports_sources_of_the_active_phone_only(api, admin, new_agent):
+    a = new_agent(name="Asha")
+    api.post("/sync/heartbeat", headers=a.headers, json={"recording_sources": {"phone_calls": "cube"}})
+    add_device(a.id, recording_sources={"phone_calls": "dialer"},
+               deactivated_at=datetime.now(timezone.utc))  # a replaced phone
+    [h] = get(api, admin, "/admin/health")["agents"]
+    assert h["recording_sources"] == {"phone_calls": "cube", "whatsapp_tracking": None,
+                                      "whatsapp_recording": None, "notification_access": None}

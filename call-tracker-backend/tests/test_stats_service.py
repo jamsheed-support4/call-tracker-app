@@ -14,7 +14,7 @@ from app.db.session import SessionLocal
 from app.services import stats_service
 from app.services.errors import ValidationFailed
 from app.services.stats_service import (
-    FROM_AFTER_TO, TREND_DAYS, CallTotals, DailyCount, Summary, TopCaller,
+    FROM_AFTER_TO, TREND_DAYS, CallTotals, ChannelTotals, DailyCount, Summary, TopCaller,
     call_totals, daily_counts, ist_day_range, ist_day_start, summary,
 )
 from conftest import add_call, add_device, ist
@@ -66,9 +66,25 @@ def test_service_does_not_import_fastapi():
 
 # ---------- agent_totals (/admin/stats) ----------
 
+
+NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0}
+
+
+def phone_only(rows):
+    """/admin/stats rows of a dataset with only phone calls, by_channel checked
+    (phone holds the totals, whatsapp is empty) and removed."""
+    out = []
+    for r in rows:
+        r = dict(r)
+        ch = r.pop("by_channel")
+        assert ch["whatsapp"] == NO_WHATSAPP
+        assert (ch["phone"]["total_calls"], ch["phone"]["total_minutes"]) == (r["total_calls"], r["total_minutes"])
+        out.append(r)
+    return out
+
 def test_agent_totals_known_dataset(db, sample_calls):
     s = sample_calls
-    assert sorted(stats_service.agent_totals(db), key=lambda r: r["total_calls"]) == [
+    assert sorted(phone_only(stats_service.agent_totals(db)), key=lambda r: r["total_calls"]) == [
         {"user_id": s.binu.id, "total_calls": 2, "total_minutes": 12.1},  # 725 s
         {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6},   # 155 s
     ]
@@ -78,12 +94,12 @@ def test_agent_totals_range_and_agent(db, sample_calls):
     s = sample_calls
     # 12-13 Jan IST: c3 (Asha, missed, 0 s) and c4 (Binu, 600 s).
     since, until = ist(2026, 1, 12), ist(2026, 1, 14)
-    assert sorted(stats_service.agent_totals(db, since=since, until=until),
+    assert sorted(phone_only(stats_service.agent_totals(db, since=since, until=until)),
                   key=lambda r: r["total_minutes"]) == [
         {"user_id": s.asha.id, "total_calls": 1, "total_minutes": 0.0},
         {"user_id": s.binu.id, "total_calls": 1, "total_minutes": 10.0},
     ]
-    assert stats_service.agent_totals(db, agent_id=uuid.UUID(s.asha.id)) == [
+    assert phone_only(stats_service.agent_totals(db, agent_id=uuid.UUID(s.asha.id))) == [
         {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6}]
     assert stats_service.agent_totals(db, agent_id=uuid.uuid4()) == []
 
@@ -114,6 +130,7 @@ def test_summary_known_dataset(db, summary_calls):
         avg_duration_seconds=60.0,  # (100 + 50 + 30) / 3, zero-length calls skipped
         missed_calls=3,
         missed_call_rate=0.375,
+        by_channel={"phone": ChannelTotals(8, 3.0, 3), "whatsapp": ChannelTotals()},  # 180 s
         daily_counts=[DailyCount(date=f"2026-03-{d:02d}", count=n) for d, n in zip(
             range(2, 16), counts((13, 1), (2, 1), (1, 1), (0, 3)))],
     )
@@ -143,7 +160,8 @@ def test_summary_date_range(db, summary_calls):
     asha, _ = summary_calls
     # From midnight IST two days ago: Asha 3 (100 s, missed, 50 s), Binu 2 (both missed).
     expected = CallTotals(total_calls=5, top_caller=TopCaller(asha.id, "Asha", 3),
-                          avg_duration_seconds=75.0, missed_calls=3, missed_call_rate=0.6)
+                          avg_duration_seconds=75.0, missed_calls=3, missed_call_rate=0.6,
+                          by_channel={"phone": ChannelTotals(5, 2.5, 3), "whatsapp": ChannelTotals()})
     assert call_totals(db, since=ist_day_start(TODAY - timedelta(days=2))) == expected
     # A naive datetime is India time.
     assert call_totals(db, since=datetime(2026, 3, 13)) == expected
@@ -355,7 +373,7 @@ def test_ring_time_is_not_talk_time(db, make_agent):
     t = call_totals(db, now=NOW)
     # Same denominator as before: calls with talk time > 0 (100, 50, 30), not all 7.
     assert (t.total_calls, t.avg_duration_seconds, t.missed_calls) == (7, 60.0, 2)
-    assert stats_service.agent_totals(db, now=NOW) == [
+    assert phone_only(stats_service.agent_totals(db, now=NOW)) == [
         {"user_id": a.id, "total_calls": 7, "total_minutes": 3.0}]  # 180 s, not 255
 
 
