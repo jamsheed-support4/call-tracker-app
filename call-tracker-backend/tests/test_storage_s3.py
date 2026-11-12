@@ -154,3 +154,15 @@ def test_from_env_uses_the_same_s3_vars_and_defaults(monkeypatch):
     assert client.meta.config.signature_version == "s3v4"
     creds = client._request_signer._credentials
     assert (creds.access_key, creds.secret_key) == ("id", "secret")
+
+
+def test_presigned_url_is_a_signed_get_for_the_key():
+    # The client S3Storage builds itself (SigV4), as in production. Signing is offline.
+    store = S3Storage(
+        bucket="recordings", endpoint_url="https://proj.supabase.co/storage/v1/s3",
+        region="ap-northeast-1", access_key_id="test", secret_access_key="test",
+    )
+    url = store.presigned_url("abc.m4a", 300)
+    assert url.startswith("https://proj.supabase.co/storage/v1/s3/recordings/abc.m4a?")
+    assert "X-Amz-Expires=300" in url
+    assert "X-Amz-Signature=" in url

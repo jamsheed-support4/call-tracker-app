@@ -99,3 +99,11 @@ class S3Storage(StorageBackend):
                 return False
             raise
         return True
+
+    def presigned_url(self, key: str, expires_in: int) -> Optional[str]:
+        # Signed locally (SigV4 query string); no request is made to storage.
+        return self.client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": self.bucket, "Key": key},
+            ExpiresIn=expires_in,
+        )

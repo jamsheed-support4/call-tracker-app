@@ -211,3 +211,47 @@ def test_batch_over_2000_calls_is_422(api, agent):
         "detail": "Too many calls in one batch: send at most 2000 per request"}
     assert stored(user_id=agent.id) == []
     assert batch(api, agent, [call(str(i)) for i in range(2000)]).json()["received"] == 2000
+
+
+def test_batch_stores_normalised_phone(api, agent):
+    res = batch(api, agent, [
+        call("1", phone_number="09995817432"),
+        call("2", phone_number="+91 99958 17432"),
+        call("3", phone_number="9995817432"),
+    ])
+    assert res.status_code == 200
+    rows = stored(user_id=agent.id)
+    assert [(r.phone_number, r.phone_normalized) for r in rows] == [
+        ("09995817432", "+919995817432"),
+        ("+91 99958 17432", "+919995817432"),
+        ("9995817432", "+919995817432"),
+    ]
+
+
+def test_invalid_or_missing_phone_is_stored_with_null_normalised(api, agent):
+    res = batch(api, agent, [
+        call("1", phone_number="12345"),
+        call("2", phone_number="abc"),
+        call("3", phone_number=None),
+        call("4", phone_number="-1"),        # private/withheld number
+        call("5", phone_number="9" * 300),
+    ])
+    assert res.status_code == 200
+    assert res.json()["received"] == 5
+    rows = stored(user_id=agent.id)
+    assert len(rows) == 5
+    assert all(r.phone_normalized is None for r in rows)
+    assert rows[0].phone_number == "12345"  # raw number kept as sent
+
+
+def test_normaliser_crash_never_fails_the_sync(api, agent, monkeypatch):
+    from app.services import call_service
+
+    def boom(raw):
+        raise RuntimeError("bad metadata")
+
+    monkeypatch.setattr(call_service, "normalize_phone", boom)
+    res = batch(api, agent, [call("1", phone_number="09995817432")])
+    assert res.status_code == 200
+    [row] = stored(user_id=agent.id)
+    assert (row.phone_number, row.phone_normalized) == ("09995817432", None)

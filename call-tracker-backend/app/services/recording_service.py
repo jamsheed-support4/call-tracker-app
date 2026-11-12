@@ -405,3 +405,33 @@ def download_recording_to_tempfile(db: Session, call_id: str) -> Iterator[Downlo
                 os.remove(path)
             except OSError:
                 pass
+
+
+# ---------- short-lived links (integration API) ----------
+
+@dataclass
+class RecordingLink:
+    url: Optional[str]  # presigned storage URL; None when the backend can't presign
+    content_type: str   # same as get_recording_audio's
+    filename: str       # the storage key
+
+
+def recording_link(db: Session, call_id: str, expires_in: int) -> RecordingLink:
+    """A URL a browser can fetch the call's stored audio from, valid for
+    `expires_in` seconds. url is None when the storage backend can't presign
+    (e.g. local): the caller then hands out its own signed link instead.
+
+    Raises like get_recording_audio: NotFound(NO_RECORDING) without a
+    recording row, NotFound(FILE_MISSING) when storage has no such file,
+    Unavailable(STORAGE_UNAVAILABLE) when storage fails (logged).
+    """
+    rec = _recording_row(db, call_id)
+    store = storage.get_storage()
+
+    def presign():
+        if not store.exists(rec.storage_key):
+            raise storage.FileNotFound(rec.storage_key)
+        return store.presigned_url(rec.storage_key, expires_in)
+
+    url = _read_storage(rec.storage_key, presign)
+    return RecordingLink(url=url, content_type=_playback_type(rec), filename=rec.storage_key)

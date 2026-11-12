@@ -1,6 +1,6 @@
 from typing import Literal, Optional
 
-from pydantic import PositiveInt, field_validator
+from pydantic import PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The only Postgres driver we install. SQLAlchemy 2.1 maps a bare
@@ -62,3 +62,19 @@ class UploadSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 upload_settings = UploadSettings()
+
+
+class IntegrationSettings(BaseSettings):
+    """The read-only CRM integration API (/integrations/*). Unset or blank
+    INTEGRATION_API_KEY = the API is switched off (503), never open."""
+    integration_api_key: Optional[SecretStr] = None
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    def api_key(self) -> Optional[str]:
+        """The configured key, or None when the integration API is off."""
+        if self.integration_api_key is None:
+            return None
+        return self.integration_api_key.get_secret_value().strip() or None
+
+integration_settings = IntegrationSettings()

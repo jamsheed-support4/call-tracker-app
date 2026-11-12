@@ -10,6 +10,7 @@ needs the same calls) all go through it, so they always agree.
 """
 import csv
 import io
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ from app.core.constants import (
     IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
     needs_recording, needs_recording_sql,
 )
+from app.core.phone import normalize_phone
 from app.services.device_service import DEVICE_NOT_ACTIVE
 from app.services.errors import Forbidden, NotFound, Unauthorized, ValidationFailed
 from app.services.validation import canonical_uuid
@@ -62,6 +64,16 @@ class BatchResult:
     need_recording: list[str]   # client_call_ids whose recording we still want
 
 
+def _safe_normalize_phone(raw: Any) -> Optional[str]:
+    """normalize_phone, but never raising: a number we can't read must not
+    fail the sync, it is just stored without a normalised form (NULL)."""
+    try:
+        return normalize_phone(raw)
+    except Exception:
+        logging.exception("Could not normalise phone number %r", raw)
+        return None
+
+
 def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
     duration = call.get("duration_sec", 0)
     # Missed/rejected/blocked: any reported duration is ring time, not a call.
@@ -72,6 +84,7 @@ def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
         "user_id": user_id,
         "client_call_id": call["client_call_id"],
         "phone_number": call.get("phone_number"),
+        "phone_normalized": _safe_normalize_phone(call.get("phone_number")),
         "contact_name": call.get("contact_name"),
         "direction": call["direction"],
         "started_at": call["started_at"],

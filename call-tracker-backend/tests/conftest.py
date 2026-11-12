@@ -86,6 +86,7 @@ from app import models  # noqa: E402
 from app.core import rate_limit  # noqa: E402
 from app.core.constants import needs_recording  # noqa: E402
 from app.core.constants import IST  # noqa: E402
+from app.core.phone import normalize_phone  # noqa: E402
 from app.core.security import create_token, hash_password  # noqa: E402
 from app.db.session import SessionLocal, engine  # noqa: E402
 from app.services import connect_code as connect_code_service  # noqa: E402
@@ -270,14 +271,17 @@ def add_device(user_id, **fields):
 
 def add_call(agent, direction="outgoing", started_at=None, duration=60,
              number="+919800000001", contact_name=None, status=None,
-             created_at=None, client_call_id=None, device_id=None, user_id=None):
-    """Insert a call directly (status defaults to what /calls/batch would set)."""
+             created_at=None, client_call_id=None, device_id=None, user_id=None,
+             phone_normalized=...):
+    """Insert a call directly (status and phone_normalized default to what
+    /calls/batch would set)."""
     db = SessionLocal()
     call = models.Call(
         device_id=device_id or agent.device_id,
         user_id=user_id or agent.id,
         client_call_id=client_call_id or uuid.uuid4().hex,
         phone_number=number,
+        phone_normalized=normalize_phone(number) if phone_normalized is ... else phone_normalized,
         contact_name=contact_name,
         direction=direction,
         started_at=started_at or datetime.now(timezone.utc) - timedelta(hours=2),

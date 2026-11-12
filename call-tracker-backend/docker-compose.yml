@@ -28,6 +28,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://dialync:dialync@db:5432/dialync
       SECRET_KEY: local-dev-secret-not-for-production
+      # X-API-Key for /integrations/* (local only; set a real one on Render).
+      INTEGRATION_API_KEY: local-dev-integration-key
       # Recordings go to files in ./recordings (mounted below), not to S3.
       STORAGE_BACKEND: local
       LOCAL_STORAGE_DIR: /app/recordings

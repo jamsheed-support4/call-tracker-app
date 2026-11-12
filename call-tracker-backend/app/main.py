@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import (
     admin_account, admin_agents, admin_calls, admin_health, admin_stats,
-    auth, calls, devices, health, recordings,
+    auth, calls, devices, health, integrations, recordings,
 )
 
 
@@ -42,3 +42,6 @@ app.include_router(recordings.router)
 app.include_router(admin_calls.router)
 app.include_router(admin_stats.router)
 app.include_router(admin_health.router)
+# Read-only CRM API (X-API-Key). Last, so the paths above keep their order.
+app.include_router(integrations.router)
+app.include_router(integrations.playback_router)

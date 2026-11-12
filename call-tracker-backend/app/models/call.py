@@ -23,6 +23,10 @@ class Call(Base):
     duration_sec = Column(Integer, default=0)
     recording_status = Column(String, default="pending")  # pending/uploaded/not_found/not_needed/too_large
     created_at = Column(DateTime(timezone=True), default=utcnow)
+    # phone_number in E.164 ("+919995817432"), for matching a lead's number
+    # however it was written; NULL when it isn't a valid number. Set by
+    # /calls/batch (call_service), backfilled by migration 0003.
+    phone_normalized = Column(String)
 
     device = relationship("Device", back_populates="calls")
     user = relationship("User", back_populates="calls")
@@ -33,4 +37,5 @@ class Call(Base):
         UniqueConstraint("device_id", "client_call_id", name="uq_device_call"),
         Index("ix_calls_user_started", "user_id", "started_at"),
         Index("ix_calls_started", "started_at"),
+        Index("ix_calls_phone_normalized", "phone_normalized"),
     )

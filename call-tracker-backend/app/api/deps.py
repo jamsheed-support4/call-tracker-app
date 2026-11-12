@@ -1,11 +1,14 @@
+import secrets
 import uuid
+from typing import Optional
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi import Depends, HTTPException, Security, status
+from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from jose import jwt, JWTError
 from sqlalchemy.orm import Session
 
 from app import models
+from app.core import config
 from app.core.security import (
     ALGORITHM, CLAIM_DEVICE_ID, CLAIM_DEVICE_SESSION, SECRET_KEY,
 )
@@ -85,3 +88,25 @@ def require_admin(user: models.User = Depends(get_current_user)) -> models.User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+# --- integration API key (server-to-server CRM access, /integrations/*) ---
+# Completely separate from logins: these routes never look at a bearer token,
+# and no other route looks at X-API-Key.
+integration_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+INTEGRATIONS_DISABLED = "Integration API is not enabled"
+INVALID_API_KEY = "Invalid or missing API key"
+
+
+def require_integration_key(
+    api_key: Optional[str] = Security(integration_key_header),
+) -> None:
+    expected = config.integration_settings.api_key()
+    if expected is None:
+        # No key configured: the API is off, not open.
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=INTEGRATIONS_DISABLED)
+    # Compared as bytes: compare_digest refuses non-ASCII str (a TypeError, i.e. a 500).
+    if not api_key or not secrets.compare_digest(api_key.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_API_KEY)
