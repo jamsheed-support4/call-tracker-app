@@ -621,6 +621,16 @@
             ],
             "title": "Model"
           },
+          "recording_sources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "tracked_sim_id": {
             "anyOf": [
               {
@@ -674,6 +684,23 @@
           "agents"
         ],
         "title": "HealthReport",
+        "type": "object"
+      },
+      "HeartbeatIn": {
+        "description": "Optional body of /sync/heartbeat (old app versions send none).",
+        "properties": {
+          "recording_sources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "HeartbeatIn",
         "type": "object"
       },
       "IntegrationAgentOut": {
@@ -920,6 +947,61 @@
           "client_key"
         ],
         "title": "PendingRecordingOut",
+        "type": "object"
+      },
+      "RecordingSources": {
+        "description": "What the phone tracks and records, as the app reports it. Every field\nis optional: an app reports what it knows.",
+        "properties": {
+          "notification_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification Access"
+          },
+          "phone_calls": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dialer",
+                  "cube"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Calls"
+          },
+          "whatsapp_recording": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Recording"
+          },
+          "whatsapp_tracking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Tracking"
+          }
+        },
+        "title": "RecordingSources",
         "type": "object"
       },
       "RecordingUrlOut": {
@@ -2416,6 +2498,23 @@
     "/sync/heartbeat": {
       "post": {
         "operationId": "sync_heartbeat_sync_heartbeat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HeartbeatIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -2424,6 +2523,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
