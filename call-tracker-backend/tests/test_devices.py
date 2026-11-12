@@ -501,11 +501,28 @@ def test_heartbeat_stores_sources_and_keeps_them_when_not_resent(api, paired):
     assert device_row(paired.device_id).recording_sources == {"phone_calls": "dialer"}
 
 
-@pytest.mark.parametrize("bad", [{"phone_calls": "truecaller"}, {"whatsapp_tracking": "maybe"}])
-def test_heartbeat_bad_sources_is_422(api, paired, bad):
-    res = api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": bad})
-    assert res.status_code == 422
-    assert device_row(paired.device_id).last_synced_at is None
+@pytest.mark.parametrize("bad", [
+    {"phone_calls": "truecaller"}, {"whatsapp_tracking": "maybe"}, "cube", ["dialer"], 42,
+])
+def test_heartbeat_with_bad_sources_is_accepted_and_keeps_stored(api, paired, bad, caplog):
+    api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": SOURCES})
+    before = device_row(paired.device_id).last_synced_at
+    with caplog.at_level("WARNING"):
+        res = api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": bad})
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+    row = device_row(paired.device_id)
+    assert row.last_synced_at > before            # still counts as a live phone
+    assert row.recording_sources == SOURCES       # the bad report is ignored
+    assert "Ignoring invalid recording_sources" in caplog.text
+
+
+def test_connect_with_bad_sources_still_pairs(api, make_user):
+    a = make_user(role="agent")
+    res = connect(api, a.connect_code, device={"brand": "samsung", "recording_sources": {"phone_calls": "x"}})
+    assert res.status_code == 200
+    row = device_row(res.json()["device_id"])
+    assert (row.brand, row.recording_sources) == ("samsung", None)
 
 
 def test_connect_stores_sources(api, make_user):

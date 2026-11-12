@@ -790,7 +790,7 @@
         "type": "object"
       },
       "HeartbeatIn": {
-        "description": "Optional body of /sync/heartbeat (old app versions send none).",
+        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources is logged and ignored, never a 422.",
         "properties": {
           "recording_sources": {
             "anyOf": [
