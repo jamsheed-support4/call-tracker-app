@@ -71,8 +71,9 @@ class BatchResult:
     received: int               # calls sent in the batch (not how many were new)
     need_recording: list[str]   # phone calls: client_call_ids whose recording we still want
     # Sent calls not stored because the agent already has them under another
-    # device row or client_call_id (resend guard + same-call guard). A plain
-    # resend of this device's own call (same client_call_id) is not counted.
+    # device row or client_call_id (resend guard, WhatsApp client_key guard,
+    # same-call guard). A plain resend of this device's own call (same
+    # client_call_id) is not counted.
     duplicates_skipped: int = 0
     # WhatsApp calls whose recording we still want, by client_key (the id the
     # app knows them by). Old app versions never send WhatsApp calls.
@@ -148,6 +149,12 @@ def receive_batch(
     plain resend handled by uq_device_call above. Only phone calls are checked,
     and only against phone calls: WhatsApp calls are deduped by client_key.
 
+    And skipped: a WhatsApp call whose client_key the user already has on a
+    WhatsApp call on another of their device rows, whatever its start time.
+    That is a reinstalled or re-paired phone resending a WhatsApp call it
+    synced before (the key is the app's own id for the call). The same key on
+    this device is the plain resend above, and other users are never checked.
+
     Raises Unauthorized(DEVICE_NOT_ACTIVE) for a device row that a newer
     pairing has replaced (only tokens without device claims get this far).
 
@@ -156,7 +163,7 @@ def receive_batch(
     (any status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending /
     not_found), by client_call_id. need_recording_keys is the same for WhatsApp
     calls, by client_key. Calls skipped by the resend or same-call guard are
-    in neither.
+    in neither, nor are WhatsApp calls skipped by the client_key guard.
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
@@ -182,6 +189,7 @@ def receive_batch(
         return BatchResult(received=0, need_recording=[])
 
     skipped = _stored_on_other_devices(db, user_id, device_id, rows)
+    skipped |= _whatsapp_key_on_other_devices(db, user_id, device_id, rows)
     skipped |= _same_call_stored(db, user_id, device_id, rows, skipped)
     new_rows = [r for i, r in enumerate(rows) if i not in skipped]
     if new_rows:
@@ -235,6 +243,24 @@ def _stored_on_other_devices(db: Session, user_id: str, device_id: str, rows: li
         .filter(models.Call.user_id == user_id, models.Call.device_id != device_id)
     )
     return {i for (i,) in matches}
+
+
+def _whatsapp_key_on_other_devices(db: Session, user_id: str, device_id: str, rows: list[dict]) -> set[int]:
+    """Positions (in rows) of the sent WhatsApp calls whose client_key the
+    user already has on a WhatsApp call on another of their device rows: the
+    WhatsApp client_key guard in receive_batch."""
+    keys = {r["client_key"] for r in rows if r["channel"] == CHANNEL_WHATSAPP and r["client_key"]}
+    if not keys:
+        return set()
+    stored = {
+        key for (key,) in db.query(models.Call.client_key).filter(
+            models.Call.user_id == user_id,
+            models.Call.device_id != device_id,
+            models.Call.channel == CHANNEL_WHATSAPP,
+            models.Call.client_key.in_(keys),
+        ).distinct()
+    }
+    return {i for i, r in enumerate(rows) if r["channel"] == CHANNEL_WHATSAPP and r["client_key"] in stored}
 
 
 def _same_call_key(row: Mapping[str, Any]) -> tuple[str, str]:

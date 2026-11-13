@@ -90,6 +90,8 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   active device", and so does a batch naming a deactivated row. Resend guard:
   a call already stored on another of the user's rows with the same
   `client_call_id` **and** `started_at` is skipped (a re-paired phone resending).
+  A WhatsApp call is skipped if the agent already has a WhatsApp call with the
+  same `client_key` on another of their rows (any start time).
   Heartbeat, health "last sync" and `/recordings/pending` use only the active
   device; uploads still work for calls on old rows; call count and delete
   cover all rows. `/devices/register` (old app versions) reuses the active row.

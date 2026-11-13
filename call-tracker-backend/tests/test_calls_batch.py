@@ -1,5 +1,6 @@
 """POST /calls/batch: storage, attribution, idempotency, need_recording."""
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from app import models
 from app.db.session import SessionLocal
@@ -475,3 +476,65 @@ def test_long_contact_name_is_cut_not_rejected(api, agent):
     res = batch(api, agent, [call("1", contact_name="x" * 300), wa("k", contact_name="y" * 256)])
     assert res.status_code == 200
     assert sorted(len(r.contact_name) for r in stored(user_id=agent.id)) == [255, 255]
+
+
+# ---------- WhatsApp client_key guard across the agent's devices ----------
+
+def pair_again(api, agent):
+    """The agent pairs another phone, as after a reinstall: a new device row
+    (the old one stays, with its calls). Returns a namespace like `agent`."""
+    body = api.post("/devices/connect", json={"connect_code": agent.connect_code}).json()
+    return SimpleNamespace(id=agent.id, device_id=body["device_id"],
+                           headers={"Authorization": f"Bearer {body['access_token']}"})
+
+
+def test_reinstalled_phone_resending_whatsapp_call_is_skipped(api, agent):
+    first = batch(api, agent, [wa("k1", contact_name="First")])
+    assert first.json()["need_recording_keys"] == ["k1"]
+    new = pair_again(api, agent)
+    # Same client_key, a different start time (the reinstall re-read it): still the same call.
+    res = batch(api, new, [wa("k1", contact_name="Again", started_at=at(30)), wa("k2", started_at=at(600))])
+    assert res.status_code == 200
+    assert res.json() == {"received": 2, "need_recording": [], "duplicates_skipped": 1,
+                          "need_recording_keys": ["k2"]}
+    rows = stored(user_id=agent.id, channel="whatsapp")
+    assert [(r.client_key, r.device_id, r.contact_name) for r in rows] == [
+        ("k1", agent.device_id, "First"), ("k2", new.device_id, None)]
+
+
+def test_whatsapp_key_guard_checks_every_older_device(api, agent):
+    batch(api, agent, [wa("k1")])
+    second = pair_again(api, agent)
+    batch(api, second, [wa("k2")])
+    third = pair_again(api, agent)
+    res = batch(api, third, [wa("k1"), wa("k2"), wa("k3")])
+    assert res.json()["duplicates_skipped"] == 2
+    assert res.json()["need_recording_keys"] == ["k3"]
+    assert sorted(r.client_key for r in stored(user_id=agent.id)) == ["k1", "k2", "k3"]
+
+
+def test_whatsapp_key_guard_resent_twice_on_new_device(api, agent):
+    batch(api, agent, [wa("k1")])
+    new = pair_again(api, agent)
+    for _ in range(2):
+        res = batch(api, new, [wa("k1")])
+        assert res.json()["duplicates_skipped"] == 1
+    assert len(stored(user_id=agent.id)) == 1
+
+
+def test_whatsapp_key_guard_is_per_agent(api, new_agent):
+    a, b = new_agent(), new_agent()
+    batch(api, a, [wa("shared")])
+    res = batch(api, b, [wa("shared")])
+    assert res.json()["duplicates_skipped"] == 0
+    assert len(stored(client_key="shared")) == 2
+
+
+def test_whatsapp_key_guard_ignores_phone_calls(api, agent):
+    # A phone call on the old device whose client_call_id looks like the key
+    # is not a WhatsApp call: the WhatsApp call is stored.
+    batch(api, agent, [call("k1")])
+    new = pair_again(api, agent)
+    res = batch(api, new, [wa("k1", started_at=at(900))])
+    assert res.json()["duplicates_skipped"] == 0
+    assert [r.channel for r in stored(user_id=agent.id)] == ["phone", "whatsapp"]
