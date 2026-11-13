@@ -1,6 +1,7 @@
 "use client";
 
-import type { Agent, Channel } from "@/lib/api";
+import type { Agent } from "@/lib/api";
+import { CHANNEL_OPTIONS, type ChannelFilter } from "./channels";
 import Button from "./Button";
 import Icon from "./Icon";
 import Popover from "./Popover";
@@ -8,13 +9,6 @@ import Select from "./Select";
 
 export type SortBy = "started_at" | "duration_sec";
 export type SortDir = "asc" | "desc";
-export type ChannelFilter = "all" | Channel;
-
-const CHANNEL_OPTIONS: { value: ChannelFilter; label: string }[] = [
-  { value: "all", label: "All channels" },
-  { value: "phone", label: "Phone" },
-  { value: "whatsapp", label: "WhatsApp" },
-];
 
 const SORT_FIELDS: { value: SortBy; label: string }[] = [
   { value: "started_at", label: "Time" },

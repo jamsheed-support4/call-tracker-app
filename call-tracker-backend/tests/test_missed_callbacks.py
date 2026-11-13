@@ -9,7 +9,7 @@ from app import main
 from app import models
 from app.api.deps import require_admin
 from app.db.session import SessionLocal
-from app.services.missed_callbacks import phone_key
+from app.services.missed_callbacks import name_key, phone_key
 
 IST = timezone(timedelta(hours=5, minutes=30))
 NUMBER = "+919645361976"
@@ -60,13 +60,16 @@ def client():
     main.app.dependency_overrides.clear()
 
 
-def add_call(agent, direction, at, duration=0, number=NUMBER, contact_name=None):
+def add_call(agent, direction, at, duration=0, number=NUMBER, contact_name=None, channel="phone"):
     user_id, device_id = agent
     db = SessionLocal()
+    key = uuid.uuid4().hex
     db.add(models.Call(
         device_id=device_id,
         user_id=user_id,
-        client_call_id=uuid.uuid4().hex,
+        client_call_id=f"wa:{key}" if channel == "whatsapp" else key,
+        channel=channel,
+        client_key=key if channel == "whatsapp" else None,
         phone_number=number,
         contact_name=contact_name,
         direction=direction,
@@ -77,8 +80,10 @@ def add_call(agent, direction, at, duration=0, number=NUMBER, contact_name=None)
     db.close()
 
 
-def report(client, agent, start=None, end=None):
+def report(client, agent, start=None, end=None, channel=None):
     params = {"agent_id": agent[0]}
+    if channel:
+        params["channel"] = channel
     now = datetime.now(timezone.utc)
     params["from"] = (start or now - timedelta(days=10)).isoformat()
     params["to"] = (end or now).isoformat()
@@ -294,3 +299,99 @@ def test_cases_respect_agent_and_range(client, make_agent):
     assert [c["customer_number"] for c in r["cases"]] == ["9000000002"]
     r = report(client, a, start=days_ago_at(6, 0, 0), end=days_ago_at(4, 0, 0))
     assert [c["customer_number"] for c in r["cases"]] == ["9000000001"]
+
+
+# ---------- WhatsApp: no-number calls matched by contact name, channel filter ----------
+
+def wa(agent, direction, at, duration=0, number=None, contact_name="Ravi Kumar"):
+    add_call(agent, direction, at, duration, number=number, contact_name=contact_name, channel="whatsapp")
+
+
+def test_name_key_trims_and_ignores_case():
+    assert name_key("  Ravi   KUMAR ") == name_key("ravi kumar") == "ravi kumar"
+    assert name_key(None) == name_key("   ") == ""
+
+
+def test_whatsapp_no_number_called_back_by_name(client, agent):
+    wa(agent, "missed", days_ago_at(3, 10, 0), contact_name="Ravi Kumar")
+    wa(agent, "outgoing", days_ago_at(3, 10, 5), duration=40, contact_name="  ravi KUMAR ")
+    r = report(client, agent)
+    assert r["summary"]["missed_cases"] == r["summary"]["called_back"] == 1
+    [case] = r["cases"]
+    assert (case["status"], case["channel"], case["customer_number"], case["contact_name"],
+            case["callback_seconds"], case["connected"]) == (
+        "called_back", "whatsapp", None, "  ravi KUMAR ", 300, True)
+
+
+def test_whatsapp_no_number_customer_called_again_by_name(client, agent):
+    wa(agent, "missed", days_ago_at(3, 10, 0))
+    wa(agent, "incoming", days_ago_at(3, 11, 0), duration=30)
+    [case] = report(client, agent)["cases"]
+    assert case["status"] == "customer_called_again"
+
+
+def test_whatsapp_callback_with_number_resolves_name_case(client, agent):
+    # The miss had no number; the agent's WhatsApp callback to the same name has one.
+    wa(agent, "missed", days_ago_at(3, 10, 0))
+    wa(agent, "outgoing", days_ago_at(3, 10, 2), duration=20, number=NUMBER)
+    [case] = report(client, agent)["cases"]
+    assert case["status"] == "called_back"
+
+
+def test_name_match_needs_whatsapp_and_the_same_agent(client, make_agent):
+    a, b = make_agent(), make_agent()
+    wa(a, "missed", days_ago_at(3, 10, 0))
+    add_call(a, "outgoing", days_ago_at(3, 10, 5), duration=30, number="+919811111111",
+             contact_name="Ravi Kumar")                      # a phone call: not a WhatsApp callback
+    wa(b, "outgoing", days_ago_at(3, 10, 6), duration=30)   # another agent
+    wa(a, "outgoing", days_ago_at(3, 10, 7), duration=30, contact_name="Ravi K")  # another name
+    [case] = report(client, a)["cases"]
+    assert (case["status"], case["channel"]) == ("not_called_back", "whatsapp")
+
+
+def test_whatsapp_no_number_waits_then_not_called_back(client, agent):
+    now = datetime.now(timezone.utc)
+    wa(agent, "missed", now - timedelta(hours=30), contact_name="Old Lead")
+    wa(agent, "missed", now - timedelta(hours=2), contact_name="New Lead")
+    wa(agent, "missed", now - timedelta(hours=1), contact_name=" new lead")  # same case
+    r = report(client, agent)
+    s = r["summary"]
+    assert (s["missed_cases"], s["not_called_back"], s["waiting"]) == (2, 1, 1)
+    [w] = r["waiting"]
+    assert (w["contact_name"], w["customer_number"], w["channel"], w["attempts"]) == (
+        " new lead", None, "whatsapp", 2)
+
+
+def test_whatsapp_call_without_number_or_name_is_left_out(client, agent):
+    wa(agent, "missed", days_ago_at(3, 10, 0), contact_name=None)
+    wa(agent, "missed", days_ago_at(2, 10, 0), contact_name="   ")
+    assert report(client, agent)["summary"]["missed_cases"] == 0
+
+
+def test_whatsapp_miss_with_number_still_matches_phone_callback(client, agent):
+    wa(agent, "missed", days_ago_at(3, 10, 0), number="+91 96453 61976", contact_name="Asha")
+    add_call(agent, "outgoing", days_ago_at(3, 10, 3), duration=25)  # phone, same last 10 digits
+    r = report(client, agent)
+    [case] = r["cases"]
+    assert (case["status"], case["channel"], case["customer_number"]) == (
+        "called_back", "whatsapp", "+91 96453 61976")
+    assert r["summary"]["missed_cases"] == 1  # not also a name case
+
+
+def test_channel_filter_uses_the_first_missed_call(client, agent):
+    add_call(agent, "missed", days_ago_at(3, 9, 0))                                # phone case
+    wa(agent, "missed", days_ago_at(3, 10, 0), number="+919822222222")            # WhatsApp case...
+    add_call(agent, "outgoing", days_ago_at(3, 10, 4), duration=10, number="9822222222")  # ...phone callback
+    wa(agent, "missed", days_ago_at(3, 11, 0))                                     # WhatsApp, by name
+    assert report(client, agent)["summary"]["missed_cases"] == 3
+    phone = report(client, agent, channel="phone")
+    assert [c["channel"] for c in phone["cases"]] == ["phone"]
+    whatsapp = report(client, agent, channel="whatsapp")
+    assert sorted((c["customer_number"] or "", c["status"]) for c in whatsapp["cases"]) == [
+        ("", "not_called_back"), ("+919822222222", "called_back")]
+    assert whatsapp["summary"]["missed_cases"] == whatsapp["per_agent"][0]["missed_cases"] == 2
+
+
+def test_channel_filter_rejects_unknown_channel(client, agent):
+    res = client.get("/admin/stats/missed-callbacks", params={"channel": "sms"})
+    assert res.status_code == 422

@@ -413,8 +413,9 @@ export type MissedCase = {
   id: string; // the first missed call's id
   agent_id: string;
   agent_name: string | null;
-  customer_number: string;
+  customer_number: string | null; // null: a WhatsApp call without a number, matched by contact name
   contact_name: string | null;
+  channel?: Channel; // the first missed call's
   status: CaseStatus;
   first_missed_at: string;
   attempts: number;
@@ -428,8 +429,9 @@ export type WaitingCallback = {
   id: string; // same as the case id
   agent_id: string;
   agent_name: string | null;
-  customer_number: string;
+  customer_number: string | null; // null: a WhatsApp call without a number, matched by contact name
   contact_name: string | null;
+  channel?: Channel; // the first missed call's
   first_missed_at: string; // ISO with +05:30 offset
   attempts: number;
   waiting_seconds: number;
@@ -449,11 +451,13 @@ export async function getMissedCallbacks(params: {
   from?: string; // ISO datetime with offset
   to?: string;
   agent_id?: string;
+  channel?: Channel; // cases whose first missed call was on this channel
 }): Promise<MissedCallbackReport> {
   const q = new URLSearchParams();
   if (params.from) q.set("from", params.from);
   if (params.to) q.set("to", params.to);
   if (params.agent_id) q.set("agent_id", params.agent_id);
+  if (params.channel) q.set("channel", params.channel);
   const res = await apiFetch(`/admin/stats/missed-callbacks?${q.toString()}`);
   if (!res.ok) throw new Error("Failed to load missed calls");
   return res.json();

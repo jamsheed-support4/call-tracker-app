@@ -207,7 +207,7 @@ def test_missed_callbacks_known_dataset(api, admin, new_agent):
          "median_callback_seconds": 1200.0, "waiting": 1},
     ]
     [w] = r["waiting"]
-    assert set(w) == {"id", "agent_id", "agent_name", "customer_number", "contact_name",
+    assert set(w) == {"id", "agent_id", "agent_name", "customer_number", "contact_name", "channel",
                       "first_missed_at", "attempts", "waiting_seconds", "events"}
     assert (w["id"], w["agent_name"], w["customer_number"], w["contact_name"], w["attempts"]) == (
         waiting_id, "Binu", "9000000006", "Meena", 1)
@@ -215,7 +215,7 @@ def test_missed_callbacks_known_dataset(api, admin, new_agent):
     assert {c["status"] for c in r["cases"]} == {
         "called_back", "customer_called_again", "not_called_back", "waiting"}
     assert set(r["cases"][0]) == {"id", "agent_id", "agent_name", "customer_number", "contact_name",
-                                  "status", "first_missed_at", "attempts", "callback_seconds",
+                                  "channel", "status", "first_missed_at", "attempts", "callback_seconds",
                                   "connected", "resolved_seconds", "events"}
 
     # agent_id narrows everything to one agent.

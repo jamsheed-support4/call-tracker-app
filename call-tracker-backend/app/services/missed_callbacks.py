@@ -12,6 +12,13 @@ Rules:
 - Nothing within 24h of the first miss -> "not_called_back";
   still under 24h old and unresolved     -> "waiting".
 - A miss more than 24h after a case's first miss starts a new case.
+
+Matching: the customer is the last 10 digits of the number, on either channel
+(a WhatsApp miss can be resolved by a phone callback and the other way round).
+A WhatsApp miss with no number is matched by its contact name instead (trimmed,
+any case), and only WhatsApp calls with that name resolve it. A call with
+neither a number nor a name can't be matched and is left out.
+A case's channel is the channel of its first missed call.
 """
 import re
 from dataclasses import dataclass, field
@@ -19,7 +26,7 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable, Optional
 
-from app.core.constants import is_missed, normalize_direction
+from app.core.constants import CHANNEL_PHONE, CHANNEL_WHATSAPP, is_missed, normalize_direction
 
 CASE_WINDOW = timedelta(hours=24)
 
@@ -40,6 +47,12 @@ def phone_key(number: Optional[str]) -> str:
     return _NON_DIGITS.sub("", number or "")[-10:]
 
 
+def name_key(name: Optional[str]) -> str:
+    """A contact name as matched for WhatsApp calls without a number: trimmed,
+    inner spaces collapsed, case-folded. Empty string if there is no name."""
+    return " ".join((name or "").split()).casefold()
+
+
 @dataclass
 class CallRow:
     """The fields of a call the report needs."""
@@ -50,15 +63,17 @@ class CallRow:
     direction: Optional[str]
     started_at: datetime
     duration_sec: int
+    channel: str = CHANNEL_PHONE
 
 
 @dataclass
 class Case:
     id: str  # the first missed call's id: stable across requests
     user_id: str
-    phone_number: str  # as stored on the first missed call
+    phone_number: Optional[str]  # as stored on the first missed call; None for a name-matched case
     contact_name: Optional[str]
     first_missed_at: datetime
+    channel: str = CHANNEL_PHONE  # the first missed call's
     attempts: int = 1
     status: str = "waiting"
     callback_seconds: Optional[int] = None
@@ -83,11 +98,19 @@ def _resolve(case: Case, call: CallRow) -> None:
 def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
     """Group calls into missed-call cases. `calls` can be in any order and may
     include calls for many agents and numbers."""
-    by_pair: dict[tuple[str, str], list[CallRow]] = {}
+    # (agent, ("phone", last 10 digits) or ("name", name_key)) -> calls
+    by_pair: dict[tuple[str, tuple[str, str]], list[CallRow]] = {}
     for c in calls:
-        key = phone_key(c.phone_number)
-        if key and c.started_at is not None:
-            by_pair.setdefault((c.user_id, key), []).append(c)
+        if c.started_at is None:
+            continue
+        number = phone_key(c.phone_number)
+        if number:
+            by_pair.setdefault((c.user_id, ("phone", number)), []).append(c)
+        name = name_key(c.contact_name) if c.channel == CHANNEL_WHATSAPP else ""
+        # A WhatsApp call with this name can resolve a no-number case, but a
+        # miss with a number belongs to its number's cases only.
+        if name and not (number and is_missed(c.direction)):
+            by_pair.setdefault((c.user_id, ("name", name)), []).append(c)
 
     cases: list[Case] = []
     for pair_calls in by_pair.values():
@@ -113,6 +136,7 @@ def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
                         phone_number=c.phone_number,
                         contact_name=contact,
                         first_missed_at=c.started_at,
+                        channel=c.channel,
                     )
                     cases.append(open_case)
                 open_case.events.append(c)
@@ -206,6 +230,7 @@ def waiting_list(cases: list[Case], agent_names: dict[str, str], now: datetime) 
             "agent_name": agent_names.get(c.user_id),
             "customer_number": c.phone_number,
             "contact_name": c.contact_name,
+            "channel": c.channel,
             "first_missed_at": c.first_missed_at,
             "attempts": c.attempts,
             "waiting_seconds": int((now - c.first_missed_at).total_seconds()),
@@ -239,6 +264,7 @@ def case_list(cases: list[Case], agent_names: dict[str, str], limit: int) -> dic
                 "agent_name": agent_names.get(c.user_id),
                 "customer_number": c.phone_number,
                 "contact_name": c.contact_name,
+                "channel": c.channel,
                 "status": c.status,
                 "first_missed_at": c.first_missed_at,
                 "attempts": c.attempts,

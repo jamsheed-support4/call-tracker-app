@@ -21,11 +21,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Query, Session
 
 from app import models
-from app.core.constants import CHANNELS, IST, as_ist, is_missed_sql, talk_seconds_sql
+from app.core.constants import CHANNEL_WHATSAPP, CHANNELS, IST, as_ist, is_missed_sql, talk_seconds_sql
 from app.services import missed_callbacks
 from app.services.errors import ValidationFailed
 
@@ -271,6 +271,7 @@ def missed_callback_report(
     from_: Optional[datetime] = None,
     to: Optional[datetime] = None,
     agent_id: Optional[uuid.UUID] = None,
+    channel: Optional[str] = None,
     now: Optional[datetime] = None,
     case_limit: int = MISSED_CALLBACK_CASE_LIMIT,
 ) -> dict:
@@ -278,7 +279,9 @@ def missed_callback_report(
     the calls table. from/to (inclusive) filter on each case's FIRST missed
     call; default: the 30 days up to now. A `to` after now is read as now.
     Calls up to 24h either side are also read (never past now) so cases at the
-    edges group and resolve correctly.
+    edges group and resolve correctly. channel ("phone" / "whatsapp") keeps the
+    cases whose first missed call was on that channel; a callback on the other
+    channel still resolves them.
 
     Raises ValidationFailed if from is in the future, or after to."""
     now = now or datetime.now(timezone.utc)
@@ -297,9 +300,11 @@ def missed_callback_report(
     Call = models.Call
     q = db.query(
         Call.id, Call.user_id, Call.phone_number, Call.contact_name,
-        Call.direction, Call.started_at, Call.duration_sec,
+        Call.direction, Call.started_at, Call.duration_sec, Call.channel,
     ).filter(
-        Call.phone_number.isnot(None),
+        # Something to match the customer by: a number, or a WhatsApp contact name.
+        or_(Call.phone_number.isnot(None),
+            and_(Call.channel == CHANNEL_WHATSAPP, Call.contact_name.isnot(None))),
         Call.started_at >= min(from_, now - window) - window,
         Call.started_at <= now,
     )
@@ -313,6 +318,8 @@ def missed_callback_report(
     ]
 
     all_cases = missed_callbacks.build_cases(rows, now)
+    if channel is not None:
+        all_cases = [c for c in all_cases if c.channel == channel]
     cases = [c for c in all_cases if from_ <= c.first_missed_at <= to]
     waiting = [c for c in all_cases if c.status == "waiting"]  # all under 24h old
     user_ids = {c.user_id for c in cases + waiting}

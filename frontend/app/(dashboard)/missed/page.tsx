@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   getAgents,
   getMissedCallbacks,
@@ -10,11 +11,14 @@ import {
   type Agent,
   type CaseEvent,
   type CaseStatus,
+  type Channel,
   type MissedCallbackAgent,
   type MissedCallbackReport,
 } from "@/lib/api";
 import Badge, { type Tone } from "@/app/_components/Badge";
 import Card from "@/app/_components/Card";
+import ChannelBadge from "@/app/_components/ChannelBadge";
+import { CHANNEL_OPTIONS, channelFromParam, type ChannelFilter } from "@/app/_components/channels";
 import DateFilter, { type Preset } from "@/app/_components/DateFilter";
 import Select from "@/app/_components/Select";
 import Icon from "@/app/_components/Icon";
@@ -35,7 +39,29 @@ const EARLIEST_DAY = "2000-01-01";
 type SortKey = "agent" | "missed" | "handled" | "again" | "median" | "waiting";
 type SortDir = "asc" | "desc";
 
+// useSearchParams needs a Suspense boundary for the static build.
 export default function MissedCallsPage() {
+  return (
+    <Suspense fallback={null}>
+      <MissedCalls />
+    </Suspense>
+  );
+}
+
+function MissedCalls() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  // In the URL (?channel=whatsapp) like on the Calls page. Filters cases by
+  // their first missed call; a callback on the other channel still counts.
+  const channel = channelFromParam(searchParams.get("channel"));
+  const setChannel = (next: ChannelFilter) => {
+    const q = new URLSearchParams(searchParams.toString());
+    if (next === "all") q.delete("channel");
+    else q.set("channel", next);
+    const qs = q.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
   const [report, setReport] = useState<MissedCallbackReport | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState("all");
@@ -83,6 +109,7 @@ export default function MissedCallsPage() {
       from: `${from}T00:00:00+05:30`,
       to: to ? `${to}T23:59:59.999+05:30` : undefined,
       agent_id: agentId === "all" ? undefined : agentId,
+      channel: channel === "all" ? undefined : channel,
     })
       .then((r) => {
         if (!cancelled) setReport(r);
@@ -99,7 +126,7 @@ export default function MissedCallsPage() {
     };
     // report/error are read only to tell a refresh apart; they must not re-trigger the fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset, fromDate, toDate, agentId, retry, refresh]);
+  }, [preset, fromDate, toDate, agentId, channel, retry, refresh]);
 
   // Nothing missed in the range and nobody waiting (the waiting list ignores the range).
   const empty =
@@ -120,6 +147,14 @@ export default function MissedCallsPage() {
             { value: "all", label: "All agents" },
             ...agents.map((a) => ({ value: String(a.id), label: a.name })),
           ]}
+        />
+        <Select
+          variant="boxed"
+          ariaLabel="Filter by channel"
+          className="min-w-[170px]"
+          value={channel}
+          onChange={(v) => setChannel(v as ChannelFilter)}
+          options={CHANNEL_OPTIONS}
         />
         <DateFilter
           preset={preset}
@@ -145,7 +180,10 @@ export default function MissedCallsPage() {
       ) : empty ? (
         <Card>
           <StatePanel icon="missed" title="No missed calls">
-            <p>No missed or rejected calls in this date range. Try a wider range or another agent.</p>
+            <p>
+              No missed or rejected {channel === "whatsapp" ? "WhatsApp " : channel === "phone" ? "phone " : ""}
+              calls in this date range. Try a wider range, another agent or another channel.
+            </p>
           </StatePanel>
         </Card>
       ) : (
@@ -383,7 +421,7 @@ function WaitingList({ report }: { report: MissedCallbackReport | null }) {
                       timeline={<Timeline events={w.events} status="waiting" resolvedSeconds={null} />}
                     >
                       <Td>
-                        <CustomerCell name={w.contact_name} number={w.customer_number} />
+                        <CustomerCell name={w.contact_name} number={w.customer_number} channel={w.channel} />
                       </Td>
                       <Td className="text-muted">{w.agent_name ?? "—"}</Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(w.first_missed_at)}</Td>
@@ -467,11 +505,20 @@ function ExpandableRow({
   );
 }
 
-function CustomerCell({ name, number }: { name: string | null; number: string }) {
-  return name ? (
-    <Stacked primary={name} secondary={number} />
-  ) : (
-    <span className="font-bold text-ink">{number}</span>
+// Name (with the WhatsApp tag) over the number. A WhatsApp case without a
+// number is matched by contact name, so it says so instead of a bare dash.
+function CustomerCell({ name, number, channel }: { name: string | null; number: string | null; channel?: Channel }) {
+  const whatsapp = channel === "whatsapp";
+  const numberText = number || (whatsapp ? <span className="italic">No number</span> : "—");
+  if (!name && !whatsapp) return <span className="font-bold text-ink">{number ?? "—"}</span>;
+  return (
+    <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-[8px]">
+        <span className="truncate font-bold text-ink">{name || number || "Unknown"}</span>
+        <ChannelBadge channel={channel} />
+      </div>
+      {(name || !number) && <div className="truncate text-small text-muted">{numberText}</div>}
+    </div>
   );
 }
 
@@ -546,7 +593,7 @@ function CasesSection({ report }: { report: MissedCallbackReport | null }) {
                     }
                   >
                     <Td>
-                      <CustomerCell name={c.contact_name} number={c.customer_number} />
+                      <CustomerCell name={c.contact_name} number={c.customer_number} channel={c.channel} />
                     </Td>
                     <Td className="text-muted">{c.agent_name ?? "—"}</Td>
                     <Td className="whitespace-nowrap text-muted">{formatTime(c.first_missed_at)}</Td>

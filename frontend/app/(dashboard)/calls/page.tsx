@@ -9,7 +9,8 @@ import Card from "@/app/_components/Card";
 import DateFilter, { dateLabel, type Preset } from "@/app/_components/DateFilter";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
-import FilterMenu, { type ChannelFilter, type SortBy, type SortDir } from "@/app/_components/FilterMenu";
+import FilterMenu, { type SortBy, type SortDir } from "@/app/_components/FilterMenu";
+import { channelFromParam, type ChannelFilter } from "@/app/_components/channels";
 import Icon from "@/app/_components/Icon";
 import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
@@ -34,10 +35,6 @@ const QUICK_RANGE_WORDS: Record<Exclude<QuickRange, null>, string> = {
 
 const CHANNEL_WORDS: Record<ChannelFilter, string> = { all: "", phone: "phone ", whatsapp: "WhatsApp " };
 
-// ?channel=phone|whatsapp; anything else (or none) is all channels.
-function channelFromParam(v: string | null): ChannelFilter {
-  return v === "phone" || v === "whatsapp" ? v : "all";
-}
 
 // The count beside the heading, e.g. "1,284 calls this week", "37 incoming calls today",
 // "12 missed WhatsApp calls · 1 Nov – 5 Nov". With a search or agent filter it's just "8 calls".
