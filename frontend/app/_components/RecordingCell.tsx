@@ -8,14 +8,39 @@ import { isNoRecordingCall } from "./format";
 // The <audio> currently playing across every row, so starting one pauses the other.
 let nowPlaying: HTMLAudioElement | null = null;
 
+// How long after a call a missing recording still counts as "on its way"; the
+// health report uses the same hour.
+const UPLOAD_GRACE_MS = 60 * 60 * 1000;
+
 export default function RecordingCell({ call }: { call: Call }) {
+  // Read once per row mount, not on every render.
+  const [mountedAt] = useState(() => Date.now());
+  const whatsapp = call.channel === "whatsapp";
   if (call.recording_status === "not_needed" || (isNoRecordingCall(call) && call.recording_status !== "uploaded"))
     return <span className="text-body text-muted">—</span>;
+  // WhatsApp calls are recorded by Cube ACR, which the app can only pick up if it
+  // is installed and caught the call; the backend never hears "not found", so a
+  // call still without audio an hour later is treated as not recorded.
+  if (whatsapp && (call.recording_status === "not_found" || (call.recording_status === "pending" && pastGrace(call, mountedAt))))
+    return <span className="text-small text-muted">No recording (Cube ACR not installed or didn&apos;t record)</span>;
   if (call.recording_status === "not_found") return <Badge tone="danger">Not found</Badge>;
   // Over the server's upload size limit; the phone no longer retries it.
   if (call.recording_status === "too_large") return <Badge tone="danger">Too large</Badge>;
   if (call.recording_status !== "uploaded") return <Badge tone="warning">Pending</Badge>;
-  return <RecordingPlayer call={call} />;
+  if (!whatsapp) return <RecordingPlayer call={call} />;
+  return (
+    <div className="flex flex-col gap-[4px]">
+      <RecordingPlayer call={call} />
+      <span className="text-small text-muted">WhatsApp recording — may contain only the agent&apos;s side.</span>
+    </div>
+  );
+}
+
+// Whether the call ended more than UPLOAD_GRACE_MS before `now`.
+function pastGrace(call: Call, now: number): boolean {
+  if (!call.started_at) return true;
+  const ended = Date.parse(call.started_at) + call.duration_sec * 1000;
+  return now - ended > UPLOAD_GRACE_MS;
 }
 
 // Nothing is fetched until Play or Download is clicked; the blob is then kept for

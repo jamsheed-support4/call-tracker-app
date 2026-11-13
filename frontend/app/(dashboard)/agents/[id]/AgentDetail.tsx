@@ -6,14 +6,16 @@ import { getCalls, getStats, getAgents, ensureSession, isUnauthorized, type Call
 import RecordingCell from "@/app/_components/RecordingCell";
 import Badge from "@/app/_components/Badge";
 import Button from "@/app/_components/Button";
+import CallContact from "@/app/_components/CallContact";
 import Card from "@/app/_components/Card";
+import ChannelStats from "@/app/_components/ChannelStats";
 import DirectionBadge from "@/app/_components/DirectionBadge";
 import Field, { fieldControlClass } from "@/app/_components/Field";
 import Icon from "@/app/_components/Icon";
 import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
 import StatCard from "@/app/_components/StatCard";
-import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
+import { TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
 
@@ -205,6 +207,8 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
         />
       </div>
 
+      <ChannelStats byChannel={stat?.by_channel} />
+
       {/* Calls table */}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
@@ -293,10 +297,10 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
                   {calls.map((c) => (
                     <Tr key={c.id}>
                       <Td>
-                        <Stacked primary={c.contact_name || "Unknown"} secondary={c.phone_number || "—"} />
+                        <CallContact call={c} />
                       </Td>
                       <Td>
-                        <DirectionBadge direction={c.direction} />
+                        <DirectionBadge direction={c.direction} channel={c.channel} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
                       <Td className="text-muted">{formatCallDuration(c)}</Td>

@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
+  getCalls,
   getHealth,
   ensureSession,
   isUnauthorized,
   type AgentHealth,
   type HealthReport,
   type RecordingBadge,
+  type RecordingSources,
   type SyncBadge,
 } from "@/lib/api";
 import Badge, { type Tone } from "@/app/_components/Badge";
@@ -19,7 +21,14 @@ import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Tabl
 import { ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { formatCount } from "@/app/_components/format";
 
-const TABLE_COLUMNS = 6;
+const TABLE_COLUMNS = 7;
+
+// The WhatsApp activity checks always look back this far, whatever the report's window.
+const WHATSAPP_CHECK_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Enough newest calls to find a recording among; a phone with this many
+// WhatsApp calls and no recording in them is a real gap anyway.
+const WHATSAPP_CHECK_LIMIT = 500;
 
 const RECORDING_BADGES: Record<RecordingBadge, { label: string; tone: Tone; severity: number }> = {
   none: { label: "None", tone: "danger", severity: 3 },
@@ -35,13 +44,46 @@ const SYNC_BADGES: Record<SyncBadge, { label: string; tone: Tone; severity: numb
   active: { label: "Active", tone: "success", severity: 0 },
 };
 
-// Worst problem first, then most total trouble, then name.
-function byWorstFirst(a: AgentHealth, b: AgentHealth): number {
-  const ra = RECORDING_BADGES[a.recording_badge].severity;
-  const sa = SYNC_BADGES[a.sync_badge].severity;
-  const rb = RECORDING_BADGES[b.recording_badge].severity;
-  const sb = SYNC_BADGES[b.sync_badge].severity;
-  return Math.max(rb, sb) - Math.max(ra, sa) || rb + sb - (ra + sa) || a.name.localeCompare(b.name);
+// Per agent: whether their active phone sent any WhatsApp call, and any WhatsApp
+// recording, in the last WHATSAPP_CHECK_DAYS. Only checked for phones that
+// report WhatsApp tracking or recording as on.
+type WhatsAppActivity = Record<string, { calls: boolean; recordings: boolean }>;
+
+// Something about the phone's WhatsApp setup needs looking at.
+type SetupIssue = "no_notification_access" | "no_whatsapp_calls" | "no_whatsapp_recordings";
+
+const FLAG_LABELS: Record<Exclude<SetupIssue, "no_notification_access">, string> = {
+  no_whatsapp_calls: `No WhatsApp call in ${WHATSAPP_CHECK_DAYS} days`,
+  no_whatsapp_recordings: `No WhatsApp recording in ${WHATSAPP_CHECK_DAYS} days`,
+};
+
+function setupIssues(a: AgentHealth, activity: WhatsAppActivity | null): SetupIssue[] {
+  const src = a.recording_sources;
+  if (!src) return [];
+  const issues: SetupIssue[] = [];
+  if (src.notification_access === false) issues.push("no_notification_access");
+  const seen = activity?.[a.user_id];
+  if (seen) {
+    if (src.whatsapp_tracking && !seen.calls) issues.push("no_whatsapp_calls");
+    if (src.whatsapp_recording && !seen.recordings) issues.push("no_whatsapp_recordings");
+  }
+  return issues;
+}
+
+// Worst problem first, then most total trouble, then name. A WhatsApp setup
+// issue weighs like a warning badge.
+function byWorstFirst(activity: WhatsAppActivity | null) {
+  const severities = (h: AgentHealth) => [
+    RECORDING_BADGES[h.recording_badge].severity,
+    SYNC_BADGES[h.sync_badge].severity,
+    setupIssues(h, activity).length > 0 ? 2 : 0,
+  ];
+  const sum = (s: number[]) => s.reduce((x, y) => x + y, 0);
+  return (a: AgentHealth, b: AgentHealth): number => {
+    const sa = severities(a);
+    const sb = severities(b);
+    return Math.max(...sb) - Math.max(...sa) || sum(sb) - sum(sa) || a.name.localeCompare(b.name);
+  };
 }
 
 export default function HealthPage() {
@@ -50,6 +92,8 @@ export default function HealthPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0); // bumped by "Try again" to re-run the fetch below
+  const [activity, setActivity] = useState<WhatsAppActivity | null>(null);
+  const [activityFailed, setActivityFailed] = useState(false);
 
   useEffect(() => {
     if (!ensureSession()) return; // no token / already expired → redirected to login
@@ -61,12 +105,49 @@ export default function HealthPage() {
       .finally(() => setLoading(false));
   }, [retry]);
 
-  const agents = report ? [...report.agents].sort(byWorstFirst) : [];
+  // The 7-day WhatsApp checks: one calls query per phone with WhatsApp tracking
+  // or recording on, up to the report's own timestamp.
+  useEffect(() => {
+    if (!report) return;
+    const watched = report.agents.filter(
+      (a) => a.recording_sources?.whatsapp_tracking || a.recording_sources?.whatsapp_recording,
+    );
+    const until = report.generated_at;
+    const since = new Date(Date.parse(until) - WHATSAPP_CHECK_DAYS * DAY_MS).toISOString();
+    let cancelled = false;
+    Promise.all(
+      watched.map((a) =>
+        getCalls({
+          user_id: a.user_id,
+          channel: "whatsapp",
+          start_date: since,
+          end_date: until,
+          limit: WHATSAPP_CHECK_LIMIT,
+        }).then(
+          (p) =>
+            [a.user_id, { calls: p.total > 0, recordings: p.items.some((c) => c.recording_status === "uploaded") }] as const,
+        ),
+      ),
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        setActivity(Object.fromEntries(entries));
+        setActivityFailed(false);
+      })
+      .catch((e) => {
+        if (!cancelled && !isUnauthorized(e)) setActivityFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [report]);
+
+  const agents = report ? [...report.agents].sort(byWorstFirst(activity)) : [];
   const days = report?.days ?? 7;
 
   return (
     <div className="mx-auto flex max-w-[1153px] flex-col gap-gutter">
-      {report && agents.length > 0 && <Summary agents={agents} />}
+      {report && agents.length > 0 && <Summary agents={agents} activity={activity} />}
 
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
@@ -94,9 +175,10 @@ export default function HealthPage() {
             <Table>
               <THead>
                 <Th>Agent</Th>
-                <Th>Calls ({days}d)</Th>
+                <Th>Phone calls ({days}d)</Th>
                 <Th>Recordings</Th>
                 <Th>Recording</Th>
+                <Th>Phone setup</Th>
                 <Th>Last seen</Th>
                 <Th>Sync</Th>
               </THead>
@@ -131,6 +213,9 @@ export default function HealthPage() {
                           {RECORDING_BADGES[a.recording_badge].label}
                         </Badge>
                       </Td>
+                      <Td>
+                        <PhoneSetup sources={a.recording_sources} issues={setupIssues(a, activity)} />
+                      </Td>
                       <Td className="whitespace-nowrap text-muted">
                         {a.last_synced_at ? (
                           <span title={formatIst(a.last_synced_at)}>
@@ -156,10 +241,13 @@ export default function HealthPage() {
 
       {report && agents.length > 0 && (
         <p className="text-small text-muted">
-          Calls = answered calls in the last {days} days (missed/zero-length calls excluded). Recording: Good ≥ 80%
-          coverage. Calls received in the last hour that are still uploading aren&apos;t counted as missing. Last
-          seen = when the phone last contacted the server (a call or an automatic heartbeat); Stale after 24h,
-          Critical after 72h.
+          Phone calls = answered phone calls in the last {days} days (missed/zero-length calls excluded); Recordings
+          and Recording are for those phone calls. Recording: Good ≥ 80% coverage. Calls received in the last hour
+          that are still uploading aren&apos;t counted as missing. Phone setup = what the agent&apos;s active phone
+          last reported (&quot;Not reported&quot; for app versions without WhatsApp support); the WhatsApp flags look
+          at the last {WHATSAPP_CHECK_DAYS} days. Last seen = when the phone last contacted the server (a call or an
+          automatic heartbeat); Stale after 24h, Critical after 72h.
+          {activityFailed && " Couldn't check recent WhatsApp activity, so those flags aren't shown."}
         </p>
       )}
     </div>
@@ -168,16 +256,17 @@ export default function HealthPage() {
 
 // The banner's counts, now as kit counter tiles. Same expressions as before —
 // only where they render has changed.
-function Summary({ agents }: { agents: AgentHealth[] }) {
+function Summary({ agents, activity }: { agents: AgentHealth[]; activity: WhatsAppActivity | null }) {
   const gaps = agents.filter((a) => a.recording_badge === "none" || a.recording_badge === "low").length;
   const notSynced = agents.filter((a) => a.sync_badge === "stale" || a.sync_badge === "critical").length;
   const critical = agents.filter((a) => a.sync_badge === "critical").length;
   const never = agents.filter((a) => a.sync_badge === "no_data").length;
-  const healthy = gaps + notSynced + never === 0;
+  const whatsappIssues = agents.filter((a) => setupIssues(a, activity).length > 0).length;
+  const healthy = gaps + notSynced + never + whatsappIssues === 0;
 
   return (
     <div className="flex flex-col gap-gutter">
-      <div className="grid grid-cols-1 gap-gutter sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-gutter sm:grid-cols-2 lg:grid-cols-5">
         <StatCard label="Active agents" value={formatCount(agents.length)} />
         <StatCard label="Recording gaps" value={formatCount(gaps)} />
         <StatCard
@@ -186,6 +275,7 @@ function Summary({ agents }: { agents: AgentHealth[] }) {
           sub={critical ? `${formatCount(critical)} over 72h` : undefined}
         />
         <StatCard label="Never synced" value={formatCount(never)} />
+        <StatCard label="WhatsApp setup issues" value={formatCount(whatsappIssues)} />
       </div>
       {healthy && (
         // Zeros alone would read as missing data, so say it plainly.
@@ -193,6 +283,49 @@ function Summary({ agents }: { agents: AgentHealth[] }) {
           All agents look healthy.
         </p>
       )}
+    </div>
+  );
+}
+
+// The phone's reported setup as four label/value lines, then any 7-day flags.
+// Missing notification access is shown as a red badge: without it the app
+// can't see WhatsApp calls at all.
+function PhoneSetup({ sources, issues }: { sources?: RecordingSources | null; issues: SetupIssue[] }) {
+  if (!sources) return <span className="text-small text-muted">Not reported</span>;
+  const onOff = (v?: boolean) => (v === undefined ? "—" : v ? "On" : "Off");
+  const rows: [string, ReactNode][] = [
+    ["Phone calls", sources.phone_calls === "cube" ? "Cube ACR" : sources.phone_calls === "dialer" ? "Dialer" : "—"],
+    ["WhatsApp tracking", onOff(sources.whatsapp_tracking)],
+    [
+      "Notification access",
+      sources.notification_access === false ? (
+        <Badge tone="danger" className="px-[6px]! py-0!">
+          Missing
+        </Badge>
+      ) : sources.notification_access ? (
+        "Granted"
+      ) : (
+        "—"
+      ),
+    ],
+    ["WhatsApp recording", onOff(sources.whatsapp_recording)],
+  ];
+  const flags = issues.filter((i): i is keyof typeof FLAG_LABELS => i !== "no_notification_access");
+  return (
+    <div className="flex min-w-[230px] flex-col gap-[6px]">
+      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-[12px] gap-y-[2px] text-small">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="whitespace-nowrap text-muted">{label}</dt>
+            <dd className="whitespace-nowrap font-bold text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {flags.map((f) => (
+        <Badge key={f} tone="warning" className="self-start normal-case!">
+          {FLAG_LABELS[f]}
+        </Badge>
+      ))}
     </div>
   );
 }

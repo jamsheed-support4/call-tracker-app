@@ -26,6 +26,7 @@ import {
   LiaToggleOnSolid,
   LiaTrashAltSolid,
   LiaUsersSolid,
+  LiaWhatsapp,
 } from "react-icons/lia";
 
 // The kit draws every icon from Line Awesome, so the whole app pulls from the
@@ -57,6 +58,7 @@ const ICONS = {
   trash: LiaTrashAltSolid,
   copy: LiaCopySolid,
   regenerate: LiaRedoAltSolid,
+  whatsapp: LiaWhatsapp,
 } satisfies Record<string, IconType>;
 
 export type IconName = keyof typeof ICONS;
