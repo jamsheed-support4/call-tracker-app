@@ -20,9 +20,9 @@ export default function RecordingCell({ call }: { call: Call }) {
     return <span className="text-body text-muted">—</span>;
   // WhatsApp calls are recorded by Cube ACR, which the app can only pick up if it
   // is installed and caught the call; the backend never hears "not found", so a
-  // call still without audio an hour later is treated as not recorded.
+  // call still without audio an hour later is treated as not recorded: "—", like a missed call.
   if (whatsapp && (call.recording_status === "not_found" || (call.recording_status === "pending" && pastGrace(call, mountedAt))))
-    return <span className="text-small text-muted">No recording (Cube ACR not installed or didn&apos;t record)</span>;
+    return <span className="text-body text-muted">—</span>;
   if (call.recording_status === "not_found") return <Badge tone="danger">Not found</Badge>;
   // Over the server's upload size limit; the phone no longer retries it.
   if (call.recording_status === "too_large") return <Badge tone="danger">Too large</Badge>;

@@ -160,8 +160,8 @@ that way.
   recording on.
 - WhatsApp recordings: have the backend (or the app) mark recordings
   `not_found` when Cube never produced one. Today they stay `pending`, so the
-  dashboard's `RecordingCell` shows "No recording (Cube ACR not installed…)"
-  for WhatsApp calls still pending 1 hour after they ended (a frontend rule);
+  dashboard's `RecordingCell` shows "—" (no recording) for WhatsApp calls
+  still pending 1 hour after they ended (a frontend rule);
   drop that rule once `not_found` is set.
 
 
