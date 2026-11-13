@@ -27,13 +27,7 @@ export default function RecordingCell({ call }: { call: Call }) {
   // Over the server's upload size limit; the phone no longer retries it.
   if (call.recording_status === "too_large") return <Badge tone="danger">Too large</Badge>;
   if (call.recording_status !== "uploaded") return <Badge tone="warning">Pending</Badge>;
-  if (!whatsapp) return <RecordingPlayer call={call} />;
-  return (
-    <div className="flex flex-col gap-[4px]">
-      <RecordingPlayer call={call} />
-      <span className="text-small text-muted">WhatsApp recording — may contain only the agent&apos;s side.</span>
-    </div>
-  );
+  return <RecordingPlayer call={call} />;
 }
 
 // Whether the call ended more than UPLOAD_GRACE_MS before `now`.
