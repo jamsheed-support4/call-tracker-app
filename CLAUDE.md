@@ -133,6 +133,9 @@ that way.
   login, pairing, sync + dedupe, a real S3 upload/playback and re-pairing. It
   leaves a `smoke-*@smoke-test.invalid` agent with calls behind, so don't point
   it at production.
+- WhatsApp sample data (local only): from `call-tracker-backend`, with
+  `docker compose up` running, `python scripts/seed_dev_whatsapp.py --admin-email <local admin>`.
+  Goes through the real API; refuses any non-local `--base-url`.
 - Frontend: from `frontend`, `npm run dev` (http://localhost:3000).
 - Deploys are automatic when `main` changes (Render for backend, Vercel for
   frontend).
@@ -150,6 +153,16 @@ that way.
   "unrestricted"), consent + data-retention policy before real rollout.
 - Phase 2 features: call transcription (Groq/Whisper) + AI summaries
   (Gemini Flash).
+- WhatsApp health flags: add `last_whatsapp_call_at` (and a last WhatsApp
+  recording time) to `/admin/health`. The dashboard health page currently
+  derives its 7-day "no WhatsApp call / no WhatsApp recording" flags from one
+  `/admin/calls?channel=whatsapp` query per phone with WhatsApp tracking or
+  recording on.
+- WhatsApp recordings: have the backend (or the app) mark recordings
+  `not_found` when Cube never produced one. Today they stay `pending`, so the
+  dashboard's `RecordingCell` shows "No recording (Cube ACR not installed…)"
+  for WhatsApp calls still pending 1 hour after they ended (a frontend rule);
+  drop that rule once `not_found` is set.
 
 
 ## Git workflow
