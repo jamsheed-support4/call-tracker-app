@@ -50,9 +50,15 @@ const SYNC_BADGES: Record<SyncBadge, { label: string; tone: Tone; severity: numb
 type WhatsAppActivity = Record<string, { calls: boolean; recordings: boolean }>;
 
 // Something about the phone's WhatsApp setup needs looking at.
-type SetupIssue = "no_notification_access" | "no_whatsapp_calls" | "no_whatsapp_recordings";
+type SetupIssue =
+  | "no_notification_access"
+  | "notifications_suspect"
+  | "no_whatsapp_calls"
+  | "no_whatsapp_recordings";
 
+// Shown in this order under the badge.
 const FLAG_LABELS: Record<Exclude<SetupIssue, "no_notification_access">, string> = {
+  notifications_suspect: "WhatsApp notifications may be off",
   no_whatsapp_calls: `No WhatsApp call in ${WHATSAPP_CHECK_DAYS} days`,
   no_whatsapp_recordings: `No WhatsApp recording in ${WHATSAPP_CHECK_DAYS} days`,
 };
@@ -64,6 +70,8 @@ function setupIssues(a: AgentHealth, activity: WhatsAppActivity | null): SetupIs
   // Without notification access the app can't see WhatsApp calls, which only
   // matters while tracking is on.
   if (src.whatsapp_tracking && src.notification_access === false) issues.push("no_notification_access");
+  // The app sees signs that WhatsApp's own call notifications are turned off.
+  if (src.whatsapp_notifications_suspect === true) issues.push("notifications_suspect");
   const seen = activity?.[a.user_id];
   if (seen) {
     if (src.whatsapp_tracking && !seen.calls) issues.push("no_whatsapp_calls");
@@ -338,7 +346,7 @@ function SetupDetails({ sources, children }: { sources: RecordingSources; childr
   const place = () => {
     const r = triggerRef.current?.getBoundingClientRect();
     if (!r) return;
-    const above = r.bottom + 170 > window.innerHeight;
+    const above = r.bottom + 200 > window.innerHeight; // room for the five-row panel
     setPos({
       top: above ? r.top - 6 : r.bottom + 6,
       left: Math.max(8, Math.min(r.left, window.innerWidth - TOOLTIP_WIDTH - 8)),
@@ -370,13 +378,23 @@ function SetupDetails({ sources, children }: { sources: RecordingSources; childr
   }, [open]);
 
   const onOff = (v?: boolean) => (v === undefined ? "—" : v ? "On" : "Off");
-  const rows: [string, string, boolean?][] = [
+  // [label, value, tone of the value when it's a problem]
+  const rows: [string, string, ("danger" | "warning")?][] = [
     ["Phone calls", sources.phone_calls === "cube" ? "Cube ACR" : sources.phone_calls === "dialer" ? "Dialer" : "—"],
     ["WhatsApp tracking", onOff(sources.whatsapp_tracking)],
     [
       "Notification access",
       sources.notification_access === undefined ? "—" : sources.notification_access ? "Granted" : "Missing",
-      sources.notification_access === false,
+      sources.notification_access === false ? "danger" : undefined,
+    ],
+    [
+      "WhatsApp notifications",
+      sources.whatsapp_notifications_suspect == null
+        ? "—"
+        : sources.whatsapp_notifications_suspect
+          ? "May be off"
+          : "OK",
+      sources.whatsapp_notifications_suspect ? "warning" : undefined,
     ],
     ["WhatsApp recording", onOff(sources.whatsapp_recording)],
   ];
@@ -419,10 +437,16 @@ function SetupDetails({ sources, children }: { sources: RecordingSources; childr
           }`}
         >
           <dl className="grid grid-cols-[auto_1fr] items-center gap-x-[12px] gap-y-[4px] text-small">
-            {rows.map(([label, value, bad]) => (
+            {rows.map(([label, value, problem]) => (
               <div key={label} className="contents">
                 <dt className="whitespace-nowrap text-muted">{label}</dt>
-                <dd className={`whitespace-nowrap font-bold ${bad ? "text-danger-ink" : "text-ink"}`}>{value}</dd>
+                <dd
+                  className={`whitespace-nowrap font-bold ${
+                    problem === "danger" ? "text-danger-ink" : problem === "warning" ? "text-warning-ink" : "text-ink"
+                  }`}
+                >
+                  {value}
+                </dd>
               </div>
             ))}
           </dl>

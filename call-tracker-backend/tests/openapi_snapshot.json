@@ -1098,6 +1098,17 @@
             ],
             "title": "Phone Calls"
           },
+          "whatsapp_notifications_suspect": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Notifications Suspect"
+          },
           "whatsapp_recording": {
             "anyOf": [
               {

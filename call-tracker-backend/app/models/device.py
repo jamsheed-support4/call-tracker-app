@@ -30,7 +30,8 @@ class Device(Base):
     deactivated_at = Column(DateTime(timezone=True))
     # What the phone last reported in /sync/heartbeat: {phone_calls:
     # "dialer"|"cube", whatsapp_tracking, whatsapp_recording,
-    # notification_access}. NULL until it reports (old app versions never do).
+    # notification_access, whatsapp_notifications_suspect}. NULL until it
+    # reports (old app versions never do).
     recording_sources = Column(JSONB)
 
     user = relationship("User", back_populates="devices")

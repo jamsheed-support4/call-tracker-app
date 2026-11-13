@@ -503,6 +503,8 @@ def test_heartbeat_stores_sources_and_keeps_them_when_not_resent(api, paired):
 
 @pytest.mark.parametrize("bad", [
     {"phone_calls": "truecaller"}, {"whatsapp_tracking": "maybe"}, "cube", ["dialer"], 42,
+    {"whatsapp_tracking": True, "whatsapp_notifications_suspect": "maybe"},
+    {"whatsapp_notifications_suspect": [True]},
 ])
 def test_heartbeat_with_bad_sources_is_accepted_and_keeps_stored(api, paired, bad, caplog):
     api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": SOURCES})
@@ -542,3 +544,45 @@ def test_register_stores_sources_only_when_sent(api, make_user):
     again = api.post("/devices/register", headers=h, json={"model": "A52"}).json()["device_id"]
     assert first == again
     assert device_row(first).recording_sources == SOURCES
+
+
+# ---------- whatsapp_notifications_suspect ----------
+
+SUSPECT = {**SOURCES, "whatsapp_notifications_suspect": True}
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_heartbeat_stores_notifications_suspect(api, paired, value):
+    sources = {**SOURCES, "whatsapp_notifications_suspect": value}
+    assert api.post("/sync/heartbeat", headers=paired.headers,
+                    json={"recording_sources": sources}).status_code == 200
+    assert device_row(paired.device_id).recording_sources == sources
+
+
+def test_heartbeat_without_suspect_leaves_it_out(api, paired):
+    """An older app that doesn't know the field: stored as before, no key."""
+    api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": SUSPECT})
+    api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": SOURCES})
+    stored = device_row(paired.device_id).recording_sources
+    assert stored == SOURCES
+    assert "whatsapp_notifications_suspect" not in stored
+
+
+def test_connect_and_register_store_notifications_suspect(api, make_user):
+    a = make_user(role="agent")
+    body = connect(api, a.connect_code, device={"brand": "samsung", "recording_sources": SUSPECT}).json()
+    assert device_row(body["device_id"]).recording_sources == SUSPECT
+
+    b = make_user(role="agent")
+    dev = api.post("/devices/register", headers=bearer(legacy_agent_token(b.id)),
+                   json={"brand": "samsung", "recording_sources": SUSPECT}).json()["device_id"]
+    assert device_row(dev).recording_sources == SUSPECT
+
+
+def test_connect_with_bad_suspect_still_pairs(api, make_user):
+    a = make_user(role="agent")
+    res = connect(api, a.connect_code, device={
+        "brand": "samsung", "recording_sources": {**SOURCES, "whatsapp_notifications_suspect": "maybe"}})
+    assert res.status_code == 200
+    row = device_row(res.json()["device_id"])
+    assert (row.brand, row.recording_sources) == ("samsung", None)

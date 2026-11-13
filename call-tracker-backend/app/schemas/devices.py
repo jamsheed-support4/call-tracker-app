@@ -11,6 +11,9 @@ class RecordingSources(BaseModel):
     whatsapp_tracking: Optional[bool] = None    # WhatsApp calls are synced
     whatsapp_recording: Optional[bool] = None   # WhatsApp calls are recorded (Cube)
     notification_access: Optional[bool] = None  # the app may read notifications
+    # The app suspects WhatsApp's own call notifications are off (it can't
+    # see WhatsApp calls even with notification access).
+    whatsapp_notifications_suspect: Optional[bool] = None
 
     def stored(self) -> dict:
         """As kept in devices.recording_sources (unreported fields left out)."""

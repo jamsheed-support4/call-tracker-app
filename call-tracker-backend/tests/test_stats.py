@@ -490,7 +490,7 @@ def test_health_coverage_split_by_channel(api, admin, new_agent):
     assert (h["whatsapp_answered_calls"], h["whatsapp_recordings"], h["whatsapp_missing"],
             h["whatsapp_uploading"], h["whatsapp_coverage"], h["whatsapp_recording_badge"]) == (
         2, 1, 1, 1, 0.5, "low")
-    assert h["recording_sources"] == sources
+    assert h["recording_sources"] == {**sources, "whatsapp_notifications_suspect": None}  # not reported
     assert h["sync_badge"] == "active"
 
 
@@ -501,4 +501,16 @@ def test_health_reports_sources_of_the_active_phone_only(api, admin, new_agent):
                deactivated_at=datetime.now(timezone.utc))  # a replaced phone
     [h] = get(api, admin, "/admin/health")["agents"]
     assert h["recording_sources"] == {"phone_calls": "cube", "whatsapp_tracking": None,
-                                      "whatsapp_recording": None, "notification_access": None}
+                                      "whatsapp_recording": None, "notification_access": None,
+                                      "whatsapp_notifications_suspect": None}
+
+
+@pytest.mark.parametrize("value", [True, False, None])
+def test_health_reports_notifications_suspect(api, admin, new_agent, value):
+    a = new_agent(name="Asha")
+    sources = {"phone_calls": "dialer", "whatsapp_tracking": True, "notification_access": True}
+    if value is not None:
+        sources["whatsapp_notifications_suspect"] = value
+    api.post("/sync/heartbeat", headers=a.headers, json={"recording_sources": sources})
+    [h] = get(api, admin, "/admin/health")["agents"]
+    assert h["recording_sources"]["whatsapp_notifications_suspect"] is value

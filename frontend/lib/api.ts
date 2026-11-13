@@ -353,6 +353,7 @@ export type RecordingSources = {
   whatsapp_tracking?: boolean; // WhatsApp calls are synced
   whatsapp_recording?: boolean; // WhatsApp calls are recorded (Cube ACR)
   notification_access?: boolean; // the app may read notifications
+  whatsapp_notifications_suspect?: boolean | null; // WhatsApp's own call notifications may be off
 };
 
 export type HealthReport = {
