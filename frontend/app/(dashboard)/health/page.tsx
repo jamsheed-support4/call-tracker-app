@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -61,7 +61,9 @@ function setupIssues(a: AgentHealth, activity: WhatsAppActivity | null): SetupIs
   const src = a.recording_sources;
   if (!src) return [];
   const issues: SetupIssue[] = [];
-  if (src.notification_access === false) issues.push("no_notification_access");
+  // Without notification access the app can't see WhatsApp calls, which only
+  // matters while tracking is on.
+  if (src.whatsapp_tracking && src.notification_access === false) issues.push("no_notification_access");
   const seen = activity?.[a.user_id];
   if (seen) {
     if (src.whatsapp_tracking && !seen.calls) issues.push("no_whatsapp_calls");
@@ -244,7 +246,8 @@ export default function HealthPage() {
           Phone calls = answered phone calls in the last {days} days (missed/zero-length calls excluded); Recordings
           and Recording are for those phone calls. Recording: Good ≥ 80% coverage. Calls received in the last hour
           that are still uploading aren&apos;t counted as missing. Phone setup = what the agent&apos;s active phone
-          last reported (&quot;Not reported&quot; for app versions without WhatsApp support); the WhatsApp flags look
+          last reported (&quot;Not reported&quot; for app versions without WhatsApp support); hover or click the badge
+          for the details. The WhatsApp flags look
           at the last {WHATSAPP_CHECK_DAYS} days. Last seen = when the phone last contacted the server (a call or an
           automatic heartbeat); Stale after 24h, Critical after 72h.
           {activityFailed && " Couldn't check recent WhatsApp activity, so those flags aren't shown."}
@@ -287,46 +290,145 @@ function Summary({ agents, activity }: { agents: AgentHealth[]; activity: WhatsA
   );
 }
 
-// The phone's reported setup as four label/value lines, then any 7-day flags.
-// Missing notification access is shown as a red badge: without it the app
-// can't see WhatsApp calls at all.
+// One word on the phone's WhatsApp setup. Notification access only matters
+// while tracking is on: it's how the app sees WhatsApp calls.
+function setupStatus(src?: RecordingSources | null): { label: string; tone: Tone } {
+  if (!src || src.whatsapp_tracking === undefined) return { label: "Not reported", tone: "muted" };
+  if (!src.whatsapp_tracking) return { label: "WhatsApp off", tone: "muted" };
+  if (src.notification_access === false) return { label: "No notification access", tone: "danger" };
+  if (src.notification_access) return { label: "WhatsApp OK", tone: "success" };
+  return { label: "Not reported", tone: "muted" };
+}
+
+// A compact status badge with any 7-day flags as small warning text under it.
+// The full reported setup is in a tooltip on hover, focus or click.
 function PhoneSetup({ sources, issues }: { sources?: RecordingSources | null; issues: SetupIssue[] }) {
-  if (!sources) return <span className="text-small text-muted">Not reported</span>;
+  const status = setupStatus(sources);
+  const flags = issues.filter((i): i is keyof typeof FLAG_LABELS => i !== "no_notification_access");
+  const badge = (
+    <Badge tone={status.tone} className="whitespace-nowrap normal-case!">
+      {status.label}
+    </Badge>
+  );
+  return (
+    <div className="flex flex-col items-start gap-[4px]">
+      {sources ? <SetupDetails sources={sources}>{badge}</SetupDetails> : badge}
+      {flags.map((f) => (
+        <span key={f} className="whitespace-nowrap text-small text-warning-ink">
+          {FLAG_LABELS[f]}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+const TOOLTIP_WIDTH = 240;
+
+// The badge as a button showing the phone's four setup values. Hover or focus
+// shows it; a click pins it until a click outside or Escape. The panel is fixed
+// to the viewport so the table's horizontal scroll box can't clip it.
+function SetupDetails({ sources, children }: { sources: RecordingSources; children: ReactNode }) {
+  const id = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; above: boolean } | null>(null);
+  const open = hovered || pinned;
+
+  const place = () => {
+    const r = triggerRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const above = r.bottom + 170 > window.innerHeight;
+    setPos({
+      top: above ? r.top - 6 : r.bottom + 6,
+      left: Math.max(8, Math.min(r.left, window.innerWidth - TOOLTIP_WIDTH - 8)),
+      above,
+    });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const hide = () => {
+      setHovered(false);
+      setPinned(false);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (!triggerRef.current?.contains(e.target as Node)) hide();
+    };
+    const onKeyDown = (e: KeyboardEvent) => e.key === "Escape" && hide();
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    // A fixed panel would drift away from its badge on scroll; just close it.
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+    };
+  }, [open]);
+
   const onOff = (v?: boolean) => (v === undefined ? "—" : v ? "On" : "Off");
-  const rows: [string, ReactNode][] = [
+  const rows: [string, string, boolean?][] = [
     ["Phone calls", sources.phone_calls === "cube" ? "Cube ACR" : sources.phone_calls === "dialer" ? "Dialer" : "—"],
     ["WhatsApp tracking", onOff(sources.whatsapp_tracking)],
     [
       "Notification access",
-      sources.notification_access === false ? (
-        <Badge tone="danger" className="px-[6px]! py-0!">
-          Missing
-        </Badge>
-      ) : sources.notification_access ? (
-        "Granted"
-      ) : (
-        "—"
-      ),
+      sources.notification_access === undefined ? "—" : sources.notification_access ? "Granted" : "Missing",
+      sources.notification_access === false,
     ],
     ["WhatsApp recording", onOff(sources.whatsapp_recording)],
   ];
-  const flags = issues.filter((i): i is keyof typeof FLAG_LABELS => i !== "no_notification_access");
+
   return (
-    <div className="flex min-w-[230px] flex-col gap-[6px]">
-      <dl className="grid grid-cols-[auto_1fr] items-center gap-x-[12px] gap-y-[2px] text-small">
-        {rows.map(([label, value]) => (
-          <div key={label} className="contents">
-            <dt className="whitespace-nowrap text-muted">{label}</dt>
-            <dd className="whitespace-nowrap font-bold text-ink">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {flags.map((f) => (
-        <Badge key={f} tone="warning" className="self-start normal-case!">
-          {FLAG_LABELS[f]}
-        </Badge>
-      ))}
-    </div>
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-describedby={open ? id : undefined}
+        aria-expanded={pinned}
+        className="cursor-pointer rounded-control focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        onMouseEnter={() => {
+          place();
+          setHovered(true);
+        }}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => {
+          place();
+          setHovered(true);
+        }}
+        onBlur={() => {
+          setHovered(false);
+          setPinned(false);
+        }}
+        onClick={() => {
+          place();
+          setPinned((p) => !p);
+        }}
+      >
+        {children}
+      </button>
+      {open && pos && (
+        <div
+          id={id}
+          role="tooltip"
+          style={{ top: pos.top, left: pos.left, width: TOOLTIP_WIDTH }}
+          className={`fixed z-40 rounded-card border border-line bg-elevated p-[12px] shadow-popover ${
+            pos.above ? "-translate-y-full" : ""
+          }`}
+        >
+          <dl className="grid grid-cols-[auto_1fr] items-center gap-x-[12px] gap-y-[4px] text-small">
+            {rows.map(([label, value, bad]) => (
+              <div key={label} className="contents">
+                <dt className="whitespace-nowrap text-muted">{label}</dt>
+                <dd className={`whitespace-nowrap font-bold ${bad ? "text-danger-ink" : "text-ink"}`}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+    </>
   );
 }
 
