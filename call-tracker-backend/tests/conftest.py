@@ -272,14 +272,17 @@ def add_device(user_id, **fields):
 def add_call(agent, direction="outgoing", started_at=None, duration=60,
              number="+919800000001", contact_name=None, status=None,
              created_at=None, client_call_id=None, device_id=None, user_id=None,
-             phone_normalized=...):
+             phone_normalized=..., channel="phone", client_key=None, source=None):
     """Insert a call directly (status and phone_normalized default to what
     /calls/batch would set)."""
     db = SessionLocal()
     call = models.Call(
         device_id=device_id or agent.device_id,
         user_id=user_id or agent.id,
-        client_call_id=client_call_id or uuid.uuid4().hex,
+        client_call_id=client_call_id or (f"wa:{client_key}" if client_key else uuid.uuid4().hex),
+        channel=channel,
+        client_key=client_key,
+        source=source,
         phone_number=number,
         phone_normalized=normalize_phone(number) if phone_normalized is ... else phone_normalized,
         contact_name=contact_name,

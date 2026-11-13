@@ -111,6 +111,8 @@ def test_call_shape(api, key, agent, fake_storage):
             "started_at": "2026-11-09T10:15:00+05:30",
             "duration_sec": 245,
             "has_recording": True,
+            "channel": "phone",
+            "contact_name": None,
         }],
         "total": 1, "page": 1, "page_size": 50,
     }
@@ -391,3 +393,47 @@ def test_service_is_usable_directly(key, sample_calls):
             integration_service.CallQuery(call_type="voicemail")
     finally:
         db.close()
+
+
+# ---------- channels ----------
+
+@pytest.fixture
+def mixed(agent):
+    phone = add_call(agent, "outgoing", ist(2026, 11, 9, 10), 60, number="09876543210", contact_name="Ravi")
+    wa = add_call(agent, "incoming", ist(2026, 11, 9, 11), 90, number="918943379345", contact_name="Asha",
+                  channel="whatsapp", client_key="w1", source="notification")
+    cube = add_call(agent, "unknown", ist(2026, 11, 9, 12), 30, number=None,
+                    channel="whatsapp", client_key="w2", source="cube")
+    return phone, wa, cube
+
+
+def test_call_items_carry_channel_and_contact_name(api, key, mixed):
+    phone, wa, cube = mixed
+    items = {c["id"]: c for c in calls(api)["items"]}
+    assert (items[phone]["channel"], items[phone]["contact_name"]) == ("phone", "Ravi")
+    assert (items[wa]["channel"], items[wa]["contact_name"], items[wa]["phone"]) == (
+        "whatsapp", "Asha", "+918943379345")
+    assert (items[cube]["channel"], items[cube]["type"], items[cube]["phone"]) == ("whatsapp", "unknown", None)
+    assert api.get(f"/integrations/calls/{wa}", headers=H).json()["channel"] == "whatsapp"
+
+
+def test_channel_filter_defaults_to_both(api, key, mixed):
+    phone, wa, cube = mixed
+    assert set(ids(calls(api))) == {phone, wa, cube}
+    assert ids(calls(api, channel="phone")) == [phone]
+    assert set(ids(calls(api, channel="whatsapp"))) == {wa, cube}
+    # Combines with the other filters: a lead's number matches across channels.
+    assert ids(calls(api, channel="whatsapp", phones="8943379345")) == [wa]
+    assert ids(calls(api, phones="+91 89433 79345")) == [wa]
+    assert ids(calls(api, call_type="unknown")) == [cube]
+
+
+@pytest.mark.parametrize("params", [{"channel": "sms"}, {"channel": "PHONE"}, {"call_type": "voicemail"}])
+def test_bad_channel_or_type_is_422(api, key, mixed, params):
+    assert api.get("/integrations/calls", headers=H, params=params).status_code == 422
+
+
+def test_call_query_rejects_unknown_channel():
+    from app.services.errors import ValidationFailed
+    with pytest.raises(ValidationFailed):
+        integration_service.CallQuery(channel="sms")

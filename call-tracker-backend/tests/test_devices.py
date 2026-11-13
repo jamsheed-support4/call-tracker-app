@@ -274,7 +274,7 @@ def test_resend_guard_skips_call_already_stored_on_old_row(api, repaired):
         call("501", T2 + timedelta(minutes=5)),   # new
     ])
     assert res.status_code == 200
-    assert res.json() == {"received": 3, "need_recording": ["500", "501"], "duplicates_skipped": 1}
+    assert res.json() == {"received": 3, "need_recording": ["500", "501"], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == [("500", T2), ("501", T2 + timedelta(minutes=5))]
     assert calls_on(r.old_id) == [("500", T1)]
 
@@ -283,7 +283,7 @@ def test_resend_guard_matches_the_same_instant_in_any_offset(api, repaired):
     r = repaired
     same_time_in_ist = T1.astimezone(timezone(timedelta(hours=5, minutes=30)))
     res = batch(api, r.new, r.new_id, [call("500", same_time_in_ist)])
-    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1}
+    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == []
 
 
@@ -456,6 +456,89 @@ def test_reinstalled_phone_resending_with_new_ids_is_stored_once(api, repaired):
     comes back as "1", a second off. The same-call guard skips it."""
     r = repaired
     res = batch(api, r.new, r.new_id, [call("1", T1 + timedelta(seconds=1)), call("2", T2)])
-    assert res.json() == {"received": 2, "need_recording": ["2"], "duplicates_skipped": 1}
+    assert res.json() == {"received": 2, "need_recording": ["2"], "duplicates_skipped": 1, "need_recording_keys": []}
     assert calls_on(r.new_id) == [("2", T2)]
     assert calls_on(r.old_id) == [("500", T1)]
+
+
+# ---------- recording_sources (heartbeat / connect) ----------
+
+SOURCES = {"phone_calls": "cube", "whatsapp_tracking": True, "whatsapp_recording": False,
+           "notification_access": True}
+
+
+@pytest.fixture
+def paired(api, make_user):
+    a = make_user(role="agent")
+    body = connect(api, a.connect_code).json()
+    return SimpleNamespace(agent=a, device_id=body["device_id"], headers=bearer(body["access_token"]))
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},                                                               # no body at all
+    {"content": b"", "headers": {"Content-Type": "application/json"}},  # empty JSON body
+    {"json": {}},
+    {"json": {"recording_sources": None}},
+])
+def test_heartbeat_without_sources_works_as_before(api, paired, kwargs):
+    headers = {**paired.headers, **kwargs.pop("headers", {})}
+    res = api.post("/sync/heartbeat", headers=headers, **kwargs)
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+    row = device_row(paired.device_id)
+    assert row.last_synced_at is not None
+    assert row.recording_sources is None
+
+
+def test_heartbeat_stores_sources_and_keeps_them_when_not_resent(api, paired):
+    assert api.post("/sync/heartbeat", headers=paired.headers,
+                    json={"recording_sources": SOURCES}).status_code == 200
+    assert device_row(paired.device_id).recording_sources == SOURCES
+    api.post("/sync/heartbeat", headers=paired.headers)  # nothing reported: kept
+    assert device_row(paired.device_id).recording_sources == SOURCES
+    api.post("/sync/heartbeat", headers=paired.headers,
+             json={"recording_sources": {"phone_calls": "dialer"}})  # partial report replaces
+    assert device_row(paired.device_id).recording_sources == {"phone_calls": "dialer"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"phone_calls": "truecaller"}, {"whatsapp_tracking": "maybe"}, "cube", ["dialer"], 42,
+])
+def test_heartbeat_with_bad_sources_is_accepted_and_keeps_stored(api, paired, bad, caplog):
+    api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": SOURCES})
+    before = device_row(paired.device_id).last_synced_at
+    with caplog.at_level("WARNING"):
+        res = api.post("/sync/heartbeat", headers=paired.headers, json={"recording_sources": bad})
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+    row = device_row(paired.device_id)
+    assert row.last_synced_at > before            # still counts as a live phone
+    assert row.recording_sources == SOURCES       # the bad report is ignored
+    assert "Ignoring invalid recording_sources" in caplog.text
+
+
+def test_connect_with_bad_sources_still_pairs(api, make_user):
+    a = make_user(role="agent")
+    res = connect(api, a.connect_code, device={"brand": "samsung", "recording_sources": {"phone_calls": "x"}})
+    assert res.status_code == 200
+    row = device_row(res.json()["device_id"])
+    assert (row.brand, row.recording_sources) == ("samsung", None)
+
+
+def test_connect_stores_sources(api, make_user):
+    a = make_user(role="agent")
+    body = connect(api, a.connect_code, device={"brand": "samsung", "recording_sources": SOURCES}).json()
+    row = device_row(body["device_id"])
+    assert (row.brand, row.recording_sources) == ("samsung", SOURCES)
+    plain = connect(api, a.connect_code, device={"brand": "xiaomi"}).json()
+    assert device_row(plain["device_id"]).recording_sources is None  # a new pairing starts fresh
+
+
+def test_register_stores_sources_only_when_sent(api, make_user):
+    a = make_user(role="agent")
+    h = bearer(legacy_agent_token(a.id))
+    first = api.post("/devices/register", headers=h,
+                     json={"brand": "samsung", "recording_sources": SOURCES}).json()["device_id"]
+    again = api.post("/devices/register", headers=h, json={"model": "A52"}).json()["device_id"]
+    assert first == again
+    assert device_row(first).recording_sources == SOURCES

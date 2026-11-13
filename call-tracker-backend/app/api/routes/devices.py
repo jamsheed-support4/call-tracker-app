@@ -17,7 +17,7 @@ def register_device(
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    return {"device_id": device_service.register_device(db, user, **device.model_dump()).id}
+    return {"device_id": device_service.register_device(db, user, **device.fields()).id}
 
 
 @router.post("/devices/connect")
@@ -45,7 +45,7 @@ def connect_device(
 
     device = data.device or DeviceIn()
     try:
-        pairing = device_service.connect_device(db, data.connect_code, **device.model_dump())
+        pairing = device_service.connect_device(db, data.connect_code, **device.fields())
     except Unauthorized as e:
         rate_limit.connect.record_failure(ip)
         raise HTTPException(status_code=401, detail=e.message) from e

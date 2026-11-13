@@ -1,10 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app import models
 from app.api.deps import get_current_user, get_db
 from app.core.constants import IST
 from app.schemas.calls import BatchIn
+from app.schemas.devices import HeartbeatIn
 from app.services import call_service, device_service
 from app.services.errors import Forbidden, NotFound, ServiceError, Unauthorized, ValidationFailed
 
@@ -38,17 +41,21 @@ def receive_calls(
         "received": result.received,
         "need_recording": result.need_recording,
         "duplicates_skipped": result.duplicates_skipped,
+        "need_recording_keys": result.need_recording_keys,
     }
 
 
 # Heartbeat: the app pings this so "last synced" reflects a live phone even when
 # there are no new calls. Separate from /calls/batch; touches only the caller's active device.
+# The body is optional (old app versions send none); newer apps report recording_sources.
 @router.post("/sync/heartbeat")
 def sync_heartbeat(
+    body: Optional[HeartbeatIn] = Body(default=None),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
-    synced_at = device_service.record_heartbeat(db, user)
+    sources = body.recording_sources.stored() if body and body.recording_sources else None
+    synced_at = device_service.record_heartbeat(db, user, recording_sources=sources)
     if synced_at is None:  # no registered device yet — nothing to record
         return {"status": "no_device", "synced_at": None}
     return {"status": "ok", "synced_at": synced_at.astimezone(IST)}

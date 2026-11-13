@@ -89,6 +89,7 @@ def register_device(
     model: Optional[str] = None,
     android_version: Optional[str] = None,
     tracked_sim_id: Optional[str] = None,
+    recording_sources: Optional[dict] = None,
 ) -> models.Device:
     """Record the caller's phone details on their active device, creating one
     (without a pairing session) if they have none. A value left empty keeps
@@ -105,6 +106,7 @@ def register_device(
             db, user,
             brand=brand, model=model,
             android_version=android_version, tracked_sim_id=tracked_sim_id,
+            recording_sources=recording_sources,
         )
         if created is not None:
             return created
@@ -115,6 +117,8 @@ def register_device(
     existing.model = model or existing.model
     existing.android_version = android_version or existing.android_version
     existing.tracked_sim_id = tracked_sim_id or existing.tracked_sim_id
+    if recording_sources is not None:
+        existing.recording_sources = recording_sources
     user.current_device_id = existing.id
     db.commit()
     return existing
@@ -171,6 +175,7 @@ def connect_device(
     model: Optional[str] = None,
     android_version: Optional[str] = None,
     tracked_sim_id: Optional[str] = None,
+    recording_sources: Optional[dict] = None,
 ) -> Pairing:
     """Pair a phone using an agent's connect code.
 
@@ -195,6 +200,7 @@ def connect_device(
         db, agent,
         brand=brand, model=model,
         android_version=android_version, tracked_sim_id=tracked_sim_id,
+        recording_sources=recording_sources,
     )
 
     # Non-expiring and revoked by setting is_active=False; bound to this
@@ -210,15 +216,21 @@ def connect_device(
                    resume_from=resume_from(db, agent.id))
 
 
-def record_heartbeat(db: Session, user: models.User) -> Optional[datetime]:
+def record_heartbeat(
+    db: Session, user: models.User, *, recording_sources: Optional[dict] = None,
+) -> Optional[datetime]:
     """Stamp the user's active device as synced now (replaced phones keep their
-    last stamp). Returns the time (UTC), or None if the user has no active
+    last stamp), and store recording_sources on it when reported (None keeps
+    what it has). Returns the time (UTC), or None if the user has no active
     device. Commits."""
     now = datetime.now(timezone.utc)
+    values = {models.Device.last_synced_at: now}
+    if recording_sources is not None:
+        values[models.Device.recording_sources] = recording_sources
     updated = (
         db.query(models.Device)
         .filter(active_device_filter(user.id))
-        .update({models.Device.last_synced_at: now}, synchronize_session=False)
+        .update(values, synchronize_session=False)
     )
     db.commit()
     return now if updated else None

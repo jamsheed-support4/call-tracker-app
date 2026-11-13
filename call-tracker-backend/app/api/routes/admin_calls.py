@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
@@ -33,6 +33,7 @@ def list_calls(
     search: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
+    channel: Optional[Literal["phone", "whatsapp"]] = None,
     limit: int = Query(default=call_service.DEFAULT_PAGE_SIZE, ge=1, le=call_service.MAX_PAGE_SIZE),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = None,
@@ -40,7 +41,7 @@ def list_calls(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    filters = CallFilters(user_id, direction, search, start_date, end_date)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
     try:
         rows, total = call_service.list_calls(
             db, filters, limit=limit, offset=offset, sort_by=sort_by, sort_dir=sort_dir,
@@ -64,10 +65,11 @@ def export_calls(
     search: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
+    channel: Optional[Literal["phone", "whatsapp"]] = None,
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    filters = CallFilters(user_id, direction, search, start_date, end_date)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
     try:
         if call_service.count_calls(db, filters) == 0:
             return Response(status_code=204)  # nothing to export; the dashboard says so

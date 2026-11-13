@@ -32,10 +32,12 @@ class IntegrationCallOut(BaseModel):
     agent: IntegrationCallAgent
     phone: Optional[str]          # E.164; null when the number isn't valid
     phone_raw: Optional[str]      # as the phone's call log had it
-    type: str                     # incoming / outgoing / missed / rejected (or what the phone sent)
+    type: str                     # incoming / outgoing / missed / rejected / unknown (or what the phone sent)
     started_at: Optional[datetime]  # ISO 8601 with offset, India time (+05:30)
     duration_sec: int
     has_recording: bool
+    channel: str                  # phone / whatsapp
+    contact_name: Optional[str]   # as the phone had it saved; null if not a saved contact
 
     @classmethod
     def from_call(cls, found: IntegrationCall) -> "IntegrationCallOut":
@@ -49,6 +51,8 @@ class IntegrationCallOut(BaseModel):
             started_at=c.started_at.astimezone(IST) if c.started_at else None,
             duration_sec=c.duration_sec or 0,
             has_recording=found.has_recording,
+            channel=c.channel,
+            contact_name=c.contact_name,
         )
 
 

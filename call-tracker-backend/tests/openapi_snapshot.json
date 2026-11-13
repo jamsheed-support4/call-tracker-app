@@ -54,6 +54,16 @@
             "title": "Recording Badge",
             "type": "string"
           },
+          "recording_sources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "recordings": {
             "title": "Recordings",
             "type": "integer"
@@ -69,6 +79,37 @@
           "user_id": {
             "title": "User Id",
             "type": "string"
+          },
+          "whatsapp_answered_calls": {
+            "title": "Whatsapp Answered Calls",
+            "type": "integer"
+          },
+          "whatsapp_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Coverage"
+          },
+          "whatsapp_missing": {
+            "title": "Whatsapp Missing",
+            "type": "integer"
+          },
+          "whatsapp_recording_badge": {
+            "title": "Whatsapp Recording Badge",
+            "type": "string"
+          },
+          "whatsapp_recordings": {
+            "title": "Whatsapp Recordings",
+            "type": "integer"
+          },
+          "whatsapp_uploading": {
+            "title": "Whatsapp Uploading",
+            "type": "integer"
           }
         },
         "required": [
@@ -82,7 +123,14 @@
           "recording_badge",
           "last_synced_at",
           "last_call_at",
-          "sync_badge"
+          "sync_badge",
+          "whatsapp_answered_calls",
+          "whatsapp_recordings",
+          "whatsapp_missing",
+          "whatsapp_uploading",
+          "whatsapp_coverage",
+          "whatsapp_recording_badge",
+          "recording_sources"
         ],
         "title": "AgentHealth",
         "type": "object"
@@ -293,8 +341,26 @@
       "Body_upload_recording_recordings_upload_post": {
         "properties": {
           "client_call_id": {
-            "title": "Client Call Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Call Id"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "device_id": {
             "title": "Device Id",
@@ -308,17 +374,66 @@
         },
         "required": [
           "device_id",
-          "client_call_id",
           "file"
         ],
         "title": "Body_upload_recording_recordings_upload_post",
         "type": "object"
       },
-      "CallIn": {
+      "ByChannel": {
         "properties": {
+          "phone": {
+            "$ref": "#/components/schemas/ChannelTotals"
+          },
+          "whatsapp": {
+            "$ref": "#/components/schemas/ChannelTotals"
+          }
+        },
+        "required": [
+          "phone",
+          "whatsapp"
+        ],
+        "title": "ByChannel",
+        "type": "object"
+      },
+      "CallIn": {
+        "description": "One call in /calls/batch.\n\nOld app versions (v1.1.x) send phone calls without `channel`; those are\ntaken exactly as before: channel 'phone', any direction, any or no number.\n\nWith `channel` sent, the one extra rule is that direction 'unknown' is\nonly allowed for WhatsApp. A WhatsApp call needs `client_key` (it has no\ncall-log id); its client_call_id is always 'wa:' + client_key, whatever was\nsent. phone_number is optional for both channels (private numbers).",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "phone",
+                  "whatsapp"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
           "client_call_id": {
-            "title": "Client Call Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Call Id"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "contact_name": {
             "anyOf": [
@@ -351,6 +466,21 @@
             ],
             "title": "Phone Number"
           },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "notification",
+                  "cube"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
@@ -358,7 +488,6 @@
           }
         },
         "required": [
-          "client_call_id",
           "direction",
           "started_at"
         ],
@@ -377,6 +506,11 @@
               }
             ],
             "title": "Agent Name"
+          },
+          "channel": {
+            "default": "phone",
+            "title": "Channel",
+            "type": "string"
           },
           "contact_name": {
             "anyOf": [
@@ -415,6 +549,17 @@
           "recording_status": {
             "title": "Recording Status",
             "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           },
           "started_at": {
             "anyOf": [
@@ -478,6 +623,29 @@
           "new_password"
         ],
         "title": "ChangePasswordIn",
+        "type": "object"
+      },
+      "ChannelTotals": {
+        "properties": {
+          "missed_calls": {
+            "title": "Missed Calls",
+            "type": "integer"
+          },
+          "total_calls": {
+            "title": "Total Calls",
+            "type": "integer"
+          },
+          "total_minutes": {
+            "title": "Total Minutes",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total_calls",
+          "total_minutes",
+          "missed_calls"
+        ],
+        "title": "ChannelTotals",
         "type": "object"
       },
       "ConnectIn": {
@@ -556,6 +724,16 @@
             ],
             "title": "Model"
           },
+          "recording_sources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "tracked_sim_id": {
             "anyOf": [
               {
@@ -609,6 +787,23 @@
           "agents"
         ],
         "title": "HealthReport",
+        "type": "object"
+      },
+      "HeartbeatIn": {
+        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources is logged and ignored, never a 422.",
+        "properties": {
+          "recording_sources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecordingSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "HeartbeatIn",
         "type": "object"
       },
       "IntegrationAgentOut": {
@@ -690,6 +885,21 @@
           "agent": {
             "$ref": "#/components/schemas/IntegrationCallAgent"
           },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "contact_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Name"
+          },
           "duration_sec": {
             "title": "Duration Sec",
             "type": "integer"
@@ -749,7 +959,9 @@
           "type",
           "started_at",
           "duration_sec",
-          "has_recording"
+          "has_recording",
+          "channel",
+          "contact_name"
         ],
         "title": "IntegrationCallOut",
         "type": "object"
@@ -787,9 +999,24 @@
       },
       "PendingRecordingOut": {
         "properties": {
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
           "client_call_id": {
             "title": "Client Call Id",
             "type": "string"
+          },
+          "client_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Key"
           },
           "contact_name": {
             "anyOf": [
@@ -835,9 +1062,66 @@
           "phone_number",
           "contact_name",
           "started_at",
-          "duration_sec"
+          "duration_sec",
+          "channel",
+          "client_key"
         ],
         "title": "PendingRecordingOut",
+        "type": "object"
+      },
+      "RecordingSources": {
+        "description": "What the phone tracks and records, as the app reports it. Every field\nis optional: an app reports what it knows.",
+        "properties": {
+          "notification_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notification Access"
+          },
+          "phone_calls": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dialer",
+                  "cube"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone Calls"
+          },
+          "whatsapp_recording": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Recording"
+          },
+          "whatsapp_tracking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whatsapp Tracking"
+          }
+        },
+        "title": "RecordingSources",
         "type": "object"
       },
       "RecordingUrlOut": {
@@ -868,6 +1152,9 @@
           "avg_duration_seconds": {
             "title": "Avg Duration Seconds",
             "type": "number"
+          },
+          "by_channel": {
+            "$ref": "#/components/schemas/ByChannel"
           },
           "daily_counts": {
             "items": {
@@ -905,6 +1192,7 @@
           "avg_duration_seconds",
           "missed_calls",
           "missed_call_rate",
+          "by_channel",
           "daily_counts"
         ],
         "title": "StatsSummary",
@@ -1311,6 +1599,26 @@
           },
           {
             "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "phone",
+                    "whatsapp"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -1479,6 +1787,26 @@
                 }
               ],
               "title": "End Date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "phone",
+                    "whatsapp"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
             }
           }
         ],
@@ -2041,7 +2369,8 @@
                     "incoming",
                     "outgoing",
                     "missed",
-                    "rejected"
+                    "rejected",
+                    "unknown"
                   ],
                   "type": "string"
                 },
@@ -2050,6 +2379,28 @@
                 }
               ],
               "title": "Call Type"
+            }
+          },
+          {
+            "description": "phone or whatsapp; both when omitted",
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "phone",
+                    "whatsapp"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "phone or whatsapp; both when omitted",
+              "title": "Channel"
             }
           },
           {
@@ -2288,6 +2639,7 @@
     },
     "/recordings/upload": {
       "post": {
+        "description": "Attach audio to a call already synced from this device, found by\nclient_call_id (phone calls, and every old app version) or by client_key\n(WhatsApp calls; client_key wins if both are sent). The call may have been\nsynced any time before: a WhatsApp call synced from its notification gets\nits Cube recording later this way.",
         "operationId": "upload_recording_recordings_upload_post",
         "requestBody": {
           "content": {
@@ -2333,6 +2685,23 @@
     "/sync/heartbeat": {
       "post": {
         "operationId": "sync_heartbeat_sync_heartbeat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HeartbeatIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -2341,6 +2710,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [

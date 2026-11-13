@@ -1,6 +1,31 @@
-from typing import Optional
+import logging
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, ValidatorFunctionWrapHandler, field_validator
+
+
+class RecordingSources(BaseModel):
+    """What the phone tracks and records, as the app reports it. Every field
+    is optional: an app reports what it knows."""
+    phone_calls: Optional[Literal["dialer", "cube"]] = None  # who records phone calls
+    whatsapp_tracking: Optional[bool] = None    # WhatsApp calls are synced
+    whatsapp_recording: Optional[bool] = None   # WhatsApp calls are recorded (Cube)
+    notification_access: Optional[bool] = None  # the app may read notifications
+
+    def stored(self) -> dict:
+        """As kept in devices.recording_sources (unreported fields left out)."""
+        return self.model_dump(exclude_none=True)
+
+
+def _lenient_sources(value: Any, handler: ValidatorFunctionWrapHandler) -> Optional[RecordingSources]:
+    """recording_sources as sent, or None (= not reported: the stored value
+    is kept) when it is invalid. Logged, never rejected: a bad report must not
+    fail a heartbeat (the phone would look offline) or a pairing."""
+    try:
+        return handler(value)
+    except ValidationError as e:
+        logging.warning("Ignoring invalid recording_sources %r: %s", value, e.errors(include_url=False))
+        return None
 
 
 class DeviceIn(BaseModel):
@@ -8,8 +33,25 @@ class DeviceIn(BaseModel):
     model: Optional[str] = None
     android_version: Optional[str] = None
     tracked_sim_id: Optional[str] = None
+    recording_sources: Optional[RecordingSources] = None  # invalid: ignored (see _lenient_sources)
+
+    _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)
+
+    def fields(self) -> dict:
+        """Keyword arguments for device_service.register_device / connect_device."""
+        data = self.model_dump(exclude={"recording_sources"})
+        data["recording_sources"] = self.recording_sources.stored() if self.recording_sources else None
+        return data
 
 
 class ConnectIn(BaseModel):
     connect_code: str
     device: Optional[DeviceIn] = None
+
+
+class HeartbeatIn(BaseModel):
+    """Optional body of /sync/heartbeat (old app versions send none). An
+    invalid recording_sources is logged and ignored, never a 422."""
+    recording_sources: Optional[RecordingSources] = None
+
+    _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)

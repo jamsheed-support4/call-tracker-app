@@ -12,7 +12,7 @@ import csv
 import io
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Mapping, Optional, Union
 
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
 from app.core.constants import (
-    IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
     needs_recording, needs_recording_sql, normalize_direction,
 )
 from app.core.phone import normalize_phone
@@ -44,7 +44,9 @@ SORTABLE_CALL_COLUMNS = {
     "duration_sec": models.Call.duration_sec,
 }
 
-EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording"]
+# Channel and Contact name were added last, so earlier columns keep their positions.
+EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording",
+                 "Channel", "Contact name"]
 EXPORT_CHUNK = 500  # rows fetched from the DB (and written out) at a time
 
 
@@ -67,11 +69,14 @@ DUPLICATE_WINDOW = timedelta(seconds=2)
 @dataclass
 class BatchResult:
     received: int               # calls sent in the batch (not how many were new)
-    need_recording: list[str]   # client_call_ids whose recording we still want
+    need_recording: list[str]   # phone calls: client_call_ids whose recording we still want
     # Sent calls not stored because the agent already has them under another
     # device row or client_call_id (resend guard + same-call guard). A plain
     # resend of this device's own call (same client_call_id) is not counted.
     duplicates_skipped: int = 0
+    # WhatsApp calls whose recording we still want, by client_key (the id the
+    # app knows them by). Old app versions never send WhatsApp calls.
+    need_recording_keys: list[str] = field(default_factory=list)
 
 
 def _safe_normalize_phone(raw: Any) -> Optional[str]:
@@ -99,6 +104,9 @@ def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
         "direction": call["direction"],
         "started_at": call["started_at"],
         "duration_sec": duration,
+        "channel": call.get("channel") or CHANNEL_PHONE,
+        "client_key": call.get("client_key"),
+        "source": call.get("source"),
         # Only incoming/outgoing calls with talk time have audio to ask for.
         "recording_status": "pending" if duration > 0 and needs_recording(call["direction"]) else "not_needed",
     }
@@ -113,8 +121,11 @@ def receive_batch(
     """Store calls synced from user_id's active device. Commits once.
 
     Each call is a mapping with client_call_id, direction, started_at and
-    optionally phone_number, contact_name, duration_sec. Calls are filed under
-    user_id (the authenticated user), never under anything the phone claims.
+    optionally phone_number, contact_name, duration_sec, channel (default
+    'phone'), and for WhatsApp calls client_key and source (schemas.calls.CallIn
+    has already checked them and set a WhatsApp call's client_call_id to
+    'wa:' + client_key). Calls are filed under user_id (the authenticated
+    user), never under anything the phone claims.
 
     Safe to resend: a call this device already sent (same client_call_id) is
     not stored again and keeps its first version (uq_device_call + ON CONFLICT
@@ -134,15 +145,18 @@ def receive_batch(
     time within DUPLICATE_WINDOW. That is the same real call read again by a
     reinstalled app, whose call log ids start over. A call this device already
     stored under the same client_call_id is never skipped this way: it is the
-    plain resend handled by uq_device_call above.
+    plain resend handled by uq_device_call above. Only phone calls are checked,
+    and only against phone calls: WhatsApp calls are deduped by client_key.
 
     Raises Unauthorized(DEVICE_NOT_ACTIVE) for a device row that a newer
     pairing has replaced (only tokens without device claims get this far).
 
     need_recording is read from the stored rows after that, in batch order:
-    every sent incoming/outgoing call whose recording is still wanted (any
-    status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending / not_found).
-    Calls skipped by the resend or same-call guard are never in it.
+    every sent incoming/outgoing phone call whose recording is still wanted
+    (any status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending /
+    not_found), by client_call_id. need_recording_keys is the same for WhatsApp
+    calls, by client_key. Calls skipped by the resend or same-call guard are
+    in neither.
     """
     calls = list(calls)
     if len(calls) > MAX_BATCH_CALLS:
@@ -179,17 +193,29 @@ def receive_batch(
     # Skipped calls are never asked for: the call is stored under another row.
     client_ids = [r["client_call_id"] for r in new_rows]
     wanted = {
-        cid for (cid,) in db.query(models.Call.client_call_id).filter(
+        cid: (channel, key) for cid, channel, key in db.query(
+            models.Call.client_call_id, models.Call.channel, models.Call.client_key,
+        ).filter(
             models.Call.device_id == device_id,
             models.Call.client_call_id.in_(client_ids),
             models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
             needs_recording_sql(models.Call.direction),
         )
     }
+    need_recording, need_keys = [], []
+    for cid in client_ids:  # batch order, as before
+        if cid not in wanted:
+            continue
+        channel, key = wanted[cid]
+        if channel == CHANNEL_WHATSAPP:
+            need_keys.append(key)
+        else:
+            need_recording.append(cid)
     return BatchResult(
         received=len(rows),
-        need_recording=[cid for cid in client_ids if cid in wanted],
+        need_recording=need_recording,
         duplicates_skipped=len(skipped),
+        need_recording_keys=need_keys,
     )
 
 
@@ -227,13 +253,15 @@ def _same_call_stored(
     are the same real call as one the user already has under another
     (device_id, client_call_id), or as an earlier call in this batch: same
     phone_key, same type, start times at most DUPLICATE_WINDOW apart. The
-    same-call guard in receive_batch.
+    same-call guard in receive_batch. Phone calls only, matched only against
+    phone calls.
 
     A sent call already stored on this device under its own client_call_id is
     never returned (it is a plain resend, left to ON CONFLICT and
     _gain_talk_time), nor is a call repeated in the batch with the same
     client_call_id."""
-    todo = [i for i in range(len(rows)) if i not in skipped]
+    # Phone calls only: WhatsApp calls are deduped by client_key.
+    todo = [i for i in range(len(rows)) if i not in skipped and rows[i]["channel"] == CHANNEL_PHONE]
     if not todo:
         return set()
 
@@ -248,7 +276,7 @@ def _same_call_stored(
                  models.Call.phone_number, models.Call.direction)
         .join(models.Call, models.Call.started_at.between(
             sent.c.started_at - DUPLICATE_WINDOW, sent.c.started_at + DUPLICATE_WINDOW))
-        .filter(models.Call.user_id == user_id)
+        .filter(models.Call.user_id == user_id, models.Call.channel == CHANNEL_PHONE)
     )
     own_resend, matches_stored = set(), set()
     for i, dev, cid, phone, direction in nearby:
@@ -320,9 +348,11 @@ class CallFilters:
     search: Optional[str] = None                      # phone or contact substring
     start_date: Optional[datetime] = None             # inclusive; naive = IST
     end_date: Optional[datetime] = None               # inclusive; naive = IST
+    channel: Optional[str] = None                     # 'phone' / 'whatsapp'
 
     def apply(self, q: Query) -> Query:
-        """Add these filters to a query that selects from calls."""
+        """Add these filters to a query that selects from calls.
+        Raises ValidationFailed for a malformed user_id or an unknown channel."""
         if self.user_id:
             q = q.filter(models.Call.user_id == canonical_uuid(self.user_id, "user_id"))
         if self.direction:
@@ -341,6 +371,10 @@ class CallFilters:
             q = q.filter(models.Call.started_at >= as_ist(self.start_date))
         if self.end_date:
             q = q.filter(models.Call.started_at <= as_ist(self.end_date))
+        if self.channel:
+            if self.channel not in CHANNELS:
+                raise ValidationFailed(f"channel must be one of: {', '.join(CHANNELS)}")
+            q = q.filter(models.Call.channel == self.channel)
         return q
 
 
@@ -352,10 +386,11 @@ def filter_calls(
     search: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
+    channel: Optional[str] = None,
 ) -> Query:
     """Query of the calls matching the filters (unordered; add your own
     order_by / limit, or use list_calls for the dashboard's paging)."""
-    filters = CallFilters(user_id, direction, search, start_date, end_date)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
     return filters.apply(db.query(models.Call))
 
 
@@ -425,6 +460,8 @@ def export_row(call: models.Call, agent_name: Optional[str]) -> list[str]:
         call.direction or "",
         f"{sec // 60}:{sec % 60:02d}",
         "Yes" if call.recording_status == "uploaded" else "No",
+        call.channel or CHANNEL_PHONE,
+        call.contact_name or "",
     )]
 
 

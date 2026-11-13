@@ -14,7 +14,7 @@ from app.db.session import SessionLocal
 from conftest import add_call, ist
 
 CALL_KEYS = {"id", "phone_number", "contact_name", "direction", "started_at",
-             "duration_sec", "recording_status", "agent_name"}
+             "duration_sec", "recording_status", "agent_name", "channel", "source"}
 
 
 def calls(api, admin, **params):
@@ -43,7 +43,7 @@ def test_list_default_newest_first_and_shape(api, admin, sample_calls):
     assert c1 == {
         "id": s.ids["c1"], "phone_number": "+919800000001", "contact_name": "Ravi Kumar",
         "direction": "outgoing", "started_at": c1["started_at"], "duration_sec": 125,
-        "recording_status": "uploaded", "agent_name": "Asha",
+        "recording_status": "uploaded", "agent_name": "Asha", "channel": "phone", "source": None,
     }
     assert datetime.fromisoformat(c1["started_at"]) == ist(2026, 1, 10, 9, 0)
     assert body["items"][3]["contact_name"] is None
@@ -180,13 +180,17 @@ def test_export_headers_and_rows(api, admin, sample_calls):
 
     rows = rows_of(res)
     assert rows[0] == EXPORT_HEADER == [
-        "Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording"]
+        "Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording",
+        "Channel", "Contact name"]
     assert rows[1:] == [
-        ["2026-01-14 23:45", "Binu", "Meena (+919811111111)", "incoming", "2:05", "No"],
-        ["2026-01-13 12:00", "Binu", "'=HYPERLINK(\"x\") (+919800000004)", "outgoing", "10:00", "Yes"],
-        ["2026-01-12 11:00", "Asha", "50% Off_Shop (+919800000003)", "missed", "0:00", "No"],
-        ["2026-01-11 10:30", "Asha", "Unknown (+919800000002)", "incoming", "0:30", "No"],
-        ["2026-01-10 09:00", "Asha", "Ravi Kumar (+919800000001)", "outgoing", "2:05", "Yes"],
+        ["2026-01-14 23:45", "Binu", "Meena (+919811111111)", "incoming", "2:05", "No", "phone", "Meena"],
+        ["2026-01-13 12:00", "Binu", "'=HYPERLINK(\"x\") (+919800000004)", "outgoing", "10:00", "Yes",
+         "phone", "'=HYPERLINK(\"x\")"],
+        ["2026-01-12 11:00", "Asha", "50% Off_Shop (+919800000003)", "missed", "0:00", "No", "phone",
+         "50% Off_Shop"],
+        ["2026-01-11 10:30", "Asha", "Unknown (+919800000002)", "incoming", "0:30", "No", "phone", ""],
+        ["2026-01-10 09:00", "Asha", "Ravi Kumar (+919800000001)", "outgoing", "2:05", "Yes", "phone",
+         "Ravi Kumar"],
     ]
 
 
@@ -240,7 +244,7 @@ def test_export_every_cell_is_escaped(api, admin, new_agent, monkeypatch):
     add_call(new_agent(name="Asha"), "outgoing", ist(2026, 1, 10, 9, 0), 125, "+911", "Ravi",
              status="uploaded")
     rows_of(export(api, admin))
-    assert seen == ["2026-01-10 09:00", "Asha", "Ravi (+911)", "outgoing", "2:05", "Yes"]
+    assert seen == ["2026-01-10 09:00", "Asha", "Ravi (+911)", "outgoing", "2:05", "Yes", "phone", "Ravi"]
 
 
 def test_export_negative_duration_shows_zero(api, admin, agent):
@@ -277,3 +281,49 @@ def test_export_streams_more_than_one_chunk(api, admin, agent):
 ])
 def test_csv_safe(value, expected):
     assert csv_safe(value) == expected
+
+
+# ---------- channels ----------
+
+@pytest.fixture
+def mixed_calls(agent):
+    add_call(agent, "outgoing", ist(2026, 2, 1, 10), 60, contact_name="Ravi")
+    add_call(agent, "incoming", ist(2026, 2, 1, 11), 90, "918943379345", "Asha",
+             channel="whatsapp", client_key="w1", source="notification")
+    add_call(agent, "unknown", ist(2026, 2, 1, 12), 30, None, None,
+             channel="whatsapp", client_key="w2", source="cube")
+    return agent
+
+
+def test_list_items_carry_channel_and_source(api, admin, mixed_calls):
+    items = calls(api, admin)["items"]
+    assert [(i["channel"], i["source"], i["contact_name"], i["direction"]) for i in items] == [
+        ("whatsapp", "cube", None, "unknown"),
+        ("whatsapp", "notification", "Asha", "incoming"),
+        ("phone", None, "Ravi", "outgoing"),
+    ]
+
+
+def test_list_filters_by_channel(api, admin, mixed_calls):
+    assert calls(api, admin)["total"] == 3
+    phone = calls(api, admin, channel="phone")
+    assert (phone["total"], {i["channel"] for i in phone["items"]}) == (1, {"phone"})
+    wa = calls(api, admin, channel="whatsapp")
+    assert (wa["total"], {i["channel"] for i in wa["items"]}) == (2, {"whatsapp"})
+    # Combines with the other filters.
+    assert calls(api, admin, channel="whatsapp", direction="unknown")["total"] == 1
+    assert calls(api, admin, channel="whatsapp", search="Asha")["total"] == 1
+
+
+def test_unknown_channel_filter_is_422(api, admin, mixed_calls):
+    for path in ("/admin/calls", "/admin/calls/export"):
+        assert api.get(path, headers=admin.headers, params={"channel": "sms"}).status_code == 422
+
+
+def test_export_channel_and_contact_name(api, admin, mixed_calls):
+    rows = rows_of(export(api, admin))
+    assert [r[6:] for r in rows[1:]] == [["whatsapp", ""], ["whatsapp", "Asha"], ["phone", "Ravi"]]
+    assert rows[2][2] == "Asha (918943379345)"
+    rows = rows_of(export(api, admin, channel="phone"))
+    assert [r[6] for r in rows[1:]] == ["phone"]
+    assert export(api, admin, channel="whatsapp", direction="missed").status_code == 204

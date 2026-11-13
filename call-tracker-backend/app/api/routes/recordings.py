@@ -1,3 +1,5 @@
+from typing import Optional
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
@@ -5,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.api.deps import get_current_user, get_db, require_admin
+from app.core.constants import whatsapp_client_call_id
 from app.schemas.recordings import PendingRecordingOut
 from app.services import recording_service
 from app.services.errors import Forbidden, NotFound, ServiceError, TooLarge, Unavailable, ValidationFailed
@@ -20,11 +23,21 @@ _STATUS = {ValidationFailed: 422, NotFound: 404, Forbidden: 403, Unavailable: 50
 )
 def upload_recording(
     device_id: str = Form(...),
-    client_call_id: str = Form(...),
+    client_call_id: Optional[str] = Form(None),
+    client_key: Optional[str] = Form(None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
 ):
+    """Attach audio to a call already synced from this device, found by
+    client_call_id (phone calls, and every old app version) or by client_key
+    (WhatsApp calls; client_key wins if both are sent). The call may have been
+    synced any time before: a WhatsApp call synced from its notification gets
+    its Cube recording later this way."""
+    if client_key and client_key.strip():
+        client_call_id = whatsapp_client_call_id(client_key.strip())
+    if not client_call_id:
+        raise HTTPException(status_code=422, detail="client_call_id or client_key is required")
     # A plain `def`, so FastAPI runs it in a worker thread: the service's
     # ffmpeg conversion can't block the event loop.
     try:
