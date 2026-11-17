@@ -56,12 +56,18 @@ class AgentHealth(BaseModel):
     issues: list[HealthIssue]  # worst first
 
 
+class OfficeWindow(BaseModel):
+    start: datetime  # IST
+    end: datetime  # IST, exclusive
+
+
 class HealthReport(BaseModel):
     days: int
     generated_at: datetime  # IST
     office_hours_now: bool
     offline_after_minutes: int
     today_slots: list[datetime]  # today's check slots (IST); empty on a day off
+    office_hours_today: Optional[OfficeWindow]  # today's office hours (IST); null on a day off
     agents: list[AgentHealth]
 
 

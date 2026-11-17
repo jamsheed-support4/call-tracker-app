@@ -385,6 +385,8 @@ export type HealthReport = {
   office_hours_now: boolean;
   offline_after_minutes: number;
   today_slots: string[]; // today's check slots (17 weekdays, 12 Saturday, none Sunday)
+  // Today's office hours (IST), null on a day off; absent from older backends.
+  office_hours_today?: { start: string; end: string } | null;
   agents: AgentHealth[]; // active agents only
 };
 

@@ -363,9 +363,12 @@ def test_health_known_dataset(api, admin, new_agent, make_user, frozen_clock):
 
     body = get(api, admin, "/admin/health")
     assert set(body) == {"days", "generated_at", "office_hours_now", "offline_after_minutes",
-                         "today_slots", "agents"}
+                         "today_slots", "office_hours_today", "agents"}
     assert (body["days"], body["office_hours_now"], body["offline_after_minutes"]) == (7, True, 30)
     assert len(body["today_slots"]) == 17
+    window = {k: datetime.fromisoformat(v) for k, v in body["office_hours_today"].items()}
+    assert window["start"] == datetime.fromisoformat(body["today_slots"][0])
+    assert (window["end"] - window["start"]) == timedelta(hours=8, minutes=15)
     gen = datetime.fromisoformat(body["generated_at"])
     assert gen.utcoffset() == timedelta(hours=5, minutes=30)
     assert gen == now

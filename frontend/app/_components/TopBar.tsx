@@ -5,6 +5,7 @@ import { clearToken } from "@/lib/api";
 import AlertsBell from "./AlertsBell";
 import ChangePasswordButton from "./ChangePasswordButton";
 import Icon from "./Icon";
+import { usePageHeadingOverride } from "./PageHeading";
 import ThemeToggle from "./ThemeToggle";
 import { pageHeading } from "./nav";
 
@@ -13,16 +14,21 @@ import { pageHeading } from "./nav";
 export default function TopBar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { title, subtitle } = pageHeading(pathname);
+  const fallback = pageHeading(pathname);
+  // A page can replace the static heading with live content (usePageHeading).
+  const override = usePageHeadingOverride();
+  const title = override?.title ?? fallback.title;
+  const subtitle = override?.subtitle ?? fallback.subtitle;
 
   return (
     <header className="flex h-topbar shrink-0 items-center justify-between px-gutter">
-      <div className="min-w-0">
+      <div className="min-w-0 pr-[12px]">
         <h1 className="truncate text-h3 text-ink">{title}</h1>
         {subtitle && <p className="truncate text-small text-muted">{subtitle}</p>}
       </div>
 
       <div className="flex shrink-0 items-center gap-[6px]">
+        {override?.actions}
         <AlertsBell />
         <ThemeToggle />
         <ChangePasswordButton />

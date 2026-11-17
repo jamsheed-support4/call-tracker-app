@@ -96,6 +96,8 @@ class HealthResult:
     offline_after_minutes: int
     today_slots: list[datetime]  # today's status-check slots (IST); empty on a day off
     agents: list[AgentHealth]
+    # Today's office hours as {"start", "end"} (IST); None on a day off.
+    office_hours_today: Optional[dict] = None
 
 
 def _ist(dt: Optional[datetime]) -> Optional[datetime]:
@@ -267,12 +269,15 @@ def agent_health(
             app_version=r.app_version,
             issues=issues,
         ))
+    today = office_hours.local_date(now)
+    window = office_hours.office_window(today)
     return HealthResult(
         generated_at=now.astimezone(IST),
         office_hours_now=office_hours.is_office_time(now),
         offline_after_minutes=config.office_settings.offline_after_minutes,
-        today_slots=[_ist(s) for s in office_hours.check_slots(office_hours.local_date(now))],
+        today_slots=[_ist(s) for s in office_hours.check_slots(today)],
         agents=agents,
+        office_hours_today={"start": _ist(window[0]), "end": _ist(window[1])} if window else None,
     )
 
 
