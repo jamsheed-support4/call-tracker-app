@@ -1,0 +1,171 @@
+"""The specific problems ("issues") listed per agent on /admin/health, and the
+wording helpers they share with alerts.
+
+build_issues() is pure: it gets one agent's numbers and returns the issues,
+worst first. Each issue has a code, severity (high / medium / low), title,
+detail and how to fix it.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Optional
+
+from app.core import config, office_hours
+
+HIGH, MEDIUM, LOW = "high", "medium", "low"
+SEVERITY_RANK = {HIGH: 0, MEDIUM: 1, LOW: 2}
+GOOD_COVERAGE = 0.8
+
+FIX_OFFLINE = ("Open Dialync on the phone and tap Sync. If it still doesn't sync, re-run Setup "
+               "(battery optimisation off, autostart on).")
+FIX_FREQUENT = ("Re-run Setup on the phone: battery optimisation off (\"Unrestricted\"), autostart on, "
+                "and check mobile data / Wi-Fi stays on.")
+FIX_NEVER = "Pair the phone with the agent's connect code, open Dialync and tap Sync."
+FIX_RECORDINGS = ("Check call recording is on in the phone's dialer (or Cube ACR) and Dialync has "
+                  "All files access, then tap Sync. Missing recordings upload on the next sync.")
+FIX_TOO_LARGE = ("These recordings are over the upload size limit and won't be retried. Lower the "
+                 "recorder's quality setting on the phone.")
+FIX_NO_CALLS = ("Check Dialync still has call log permission and the right SIM is tracked; "
+                "re-run Setup if needed.")
+FIX_NOTIFICATIONS = "On the phone: Settings → Notifications → Notification access → turn on Dialync."
+FIX_WA_NOTIFICATIONS = "In WhatsApp: Settings → Notifications → turn call notifications on."
+FIX_NO_WA_CALLS = ("If the agent uses WhatsApp for calls, check WhatsApp call notifications are on "
+                   "and Dialync still has notification access.")
+FIX_NO_WA_RECORDINGS = "Check Cube ACR is installed, recording WhatsApp calls, and its folder is selected in Dialync."
+FIX_SETUP = "Update Dialync to the latest version and open it once so it reports the phone's setup."
+FIX_OUTDATED = "Install the latest Dialync APK on the phone, then open it once."
+
+
+@dataclass
+class Issue:
+    code: str
+    severity: str
+    title: str
+    detail: str
+    fix: str
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def format_duration(d: timedelta) -> str:
+    """45 min / 3 h 20 min / 4 days."""
+    minutes = max(0, int(d.total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 24 * 60:
+        h, m = divmod(minutes, 60)
+        return f"{h} h {m} min" if m else f"{h} h"
+    return _plural(minutes // (24 * 60), "day")
+
+
+def _clock(local: datetime) -> str:
+    return local.strftime("%I:%M %p").lstrip("0")
+
+
+def format_seen(at: datetime, now: datetime) -> str:
+    """"today, 11:20 AM" or "Thu 13 Nov, 2:10 PM" (office time zone)."""
+    zone = office_hours.tz()
+    local, today = at.astimezone(zone), now.astimezone(zone).date()
+    if local.date() == today:
+        return f"today, {_clock(local)}"
+    return f"{local.strftime('%a')} {local.day} {local.strftime('%b')}, {_clock(local)}"
+
+
+@dataclass
+class IssueInput:
+    status: str                        # agent_status_service status
+    last_seen_at: Optional[datetime]
+    agent_created_at: Optional[datetime]
+    offline_count_today: int
+    offline_minutes_today: int
+    days: int                          # the report window
+    answered_calls: int                # phone, in window
+    recordings: int                    # phone, uploaded
+    missing: int
+    phone_calls_any: int               # phone calls of any direction, in window
+    too_large: int                     # recordings rejected as too large, in window
+    whatsapp_calls_any: int
+    whatsapp_uploaded_any: int
+    recording_sources: Optional[dict]
+    app_version: Optional[str]
+
+
+def build_issues(i: IssueInput, now: datetime,
+                 settings: Optional[config.OfficeSettings] = None) -> list[Issue]:
+    s = settings or config.office_settings
+    issues: list[Issue] = []
+
+    if i.status == "never_synced":
+        since = f"Added {format_seen(i.agent_created_at, now)}; " if i.agent_created_at else ""
+        issues.append(Issue("never_synced", HIGH, "Never synced since onboarding",
+                            f"{since}the phone hasn't contacted the server yet.", FIX_NEVER))
+        return issues  # nothing else can be judged without data from the phone
+
+    if i.status == "offline" and i.last_seen_at is not None:
+        issues.append(Issue("offline", HIGH, f"Offline for {format_duration(now - i.last_seen_at)}",
+                            f"Last seen {format_seen(i.last_seen_at, now)}", FIX_OFFLINE))
+
+    if i.offline_count_today >= s.alert_frequent_offline_count:
+        issues.append(Issue(
+            "frequent_offline", MEDIUM, f"Went offline {i.offline_count_today} times today",
+            f"{format_duration(timedelta(minutes=i.offline_minutes_today))} offline in office hours today.",
+            FIX_FREQUENT))
+
+    if i.missing > 0:
+        coverage = i.recordings / i.answered_calls if i.answered_calls else 0
+        severity = HIGH if i.recordings == 0 else MEDIUM if coverage < GOOD_COVERAGE else LOW
+        issues.append(Issue(
+            "recording_gaps", severity,
+            f"{i.missing} of {_plural(i.answered_calls, 'call')} {'has' if i.missing == 1 else 'have'} no recording",
+            f"Answered phone calls in the last {_plural(i.days, 'day')}; calls still uploading aren't counted.",
+            FIX_RECORDINGS))
+
+    if i.too_large > 0:
+        issues.append(Issue(
+            "recording_upload_failed", MEDIUM,
+            f"{_plural(i.too_large, 'recording')} failed to upload",
+            f"Over the upload size limit (last {_plural(i.days, 'day')}).", FIX_TOO_LARGE))
+
+    if i.phone_calls_any == 0:
+        issues.append(Issue("no_calls", MEDIUM, f"No calls in the last {_plural(i.days, 'day')}",
+                            "No phone call of any kind was synced from this phone.", FIX_NO_CALLS))
+
+    src = i.recording_sources or {}
+    tracking = src.get("whatsapp_tracking")
+    if tracking is None:
+        issues.append(Issue("setup_not_reported", LOW, "Phone setup not reported — app may be outdated",
+                            "Dialync 1.3.0 and later report the phone's setup with every heartbeat.",
+                            FIX_SETUP))
+    elif tracking:
+        if src.get("notification_access") is False:
+            issues.append(Issue("notification_access_off", HIGH,
+                                "Notification access is off — WhatsApp calls aren't tracked",
+                                "Dialync reads WhatsApp call notifications to log WhatsApp calls.",
+                                FIX_NOTIFICATIONS))
+        else:
+            if src.get("whatsapp_notifications_suspect") is True:
+                issues.append(Issue("whatsapp_notifications_off", MEDIUM,
+                                    "WhatsApp call notifications may be off",
+                                    "Cube recorded WhatsApp calls that Dialync never saw a notification for.",
+                                    FIX_WA_NOTIFICATIONS))
+            if src.get("notification_access") is True and i.whatsapp_calls_any == 0:
+                issues.append(Issue("no_whatsapp_calls", LOW,
+                                    f"No WhatsApp call in {_plural(i.days, 'day')}",
+                                    "WhatsApp tracking is on but no WhatsApp call was synced.",
+                                    FIX_NO_WA_CALLS))
+    if src.get("whatsapp_recording") and i.whatsapp_uploaded_any == 0:
+        issues.append(Issue("no_whatsapp_recordings", LOW,
+                            f"No WhatsApp recording in {_plural(i.days, 'day')}",
+                            "WhatsApp recording is on but no WhatsApp recording was uploaded.",
+                            FIX_NO_WA_RECORDINGS))
+
+    latest = config.parse_version(s.latest_app_version)
+    current = config.parse_version(i.app_version)
+    if latest and current and current < latest:
+        issues.append(Issue("app_outdated", MEDIUM,
+                            f"App version {i.app_version} — latest is {s.latest_app_version}",
+                            "Older versions may miss fixes for sync and recordings.", FIX_OUTDATED))
+
+    issues.sort(key=lambda x: SEVERITY_RANK[x.severity])  # stable: check order within a severity
+    return issues

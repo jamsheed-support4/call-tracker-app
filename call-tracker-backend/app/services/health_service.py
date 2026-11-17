@@ -1,4 +1,5 @@
-"""Agent health (/admin/health): recording coverage and sync state per active agent.
+"""Agent health (/admin/health): status, offline history, recording coverage
+and specific issues per active agent.
 
 Takes a DB session and plain values (dates as datetime, ids as UUID), never
 FastAPI types. agent_health() works for any date range and agent, so a daily
@@ -6,30 +7,36 @@ report or an insights job can call it directly.
 
 Coverage is counted over the calls in [since, until), separately for phone
 calls (the original fields) and WhatsApp calls (whatsapp_*): a phone that
-doesn't record WhatsApp calls must not look like it is losing phone recordings. Sync state (last sync,
-last call, sync badge) is always the agent's state as of `now`, whatever the range.
+doesn't record WhatsApp calls must not look like it is losing phone recordings.
+
+Status (agent_status_service) is always computed live as of `now`, whatever
+the range: Online / Offline inside office hours, Off hours outside them,
+Never synced if the phone never contacted the server. The *_today and *_7d
+offline numbers come from the 30-minute status checks and offline episodes.
 
 Nothing after `now` is counted: calls a wrong phone clock dated in the future
 stay out of coverage and last_call_at. Stored data is not changed.
 """
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import and_, false, func, or_
 from sqlalchemy.orm import Session
 
 from app import models
+from app.core import clock, config, office_hours
 from app.core.constants import ANSWERED_DIRECTIONS, CHANNEL_PHONE, CHANNEL_WHATSAPP, IST, as_ist
+from app.services import agent_status_service as status_svc
+from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
+WEEK = timedelta(days=7)
 
 RECORDING_GRACE = timedelta(hours=1)  # a pending call this fresh is still uploading, not missing
-GOOD_COVERAGE = 0.8
-STALE_AFTER = timedelta(hours=24)
-CRITICAL_AFTER = timedelta(hours=72)
 
 
 def recording_badge(answered: int, recordings: int) -> str:
@@ -40,16 +47,10 @@ def recording_badge(answered: int, recordings: int) -> str:
     return "good" if recordings / answered >= GOOD_COVERAGE else "low"
 
 
-# "Last sync" is the active device's last_synced_at, written by /sync/heartbeat. For a
-# phone that hasn't pinged yet, the newest call received from it (calls.created_at)
-# stands in.
-def sync_badge(last_synced_at: Optional[datetime], now: datetime) -> str:
-    if last_synced_at is None:
-        return "no_data"
-    age = now - last_synced_at
-    if age > CRITICAL_AFTER:
-        return "critical"
-    return "stale" if age >= STALE_AFTER else "active"
+@dataclass
+class CheckPoint:
+    slot_at: datetime  # IST
+    status: str        # online / offline / never_synced
 
 
 @dataclass
@@ -62,9 +63,19 @@ class AgentHealth:
     uploading: int                      # pending calls received within the grace period
     coverage: Optional[float]           # recordings ÷ answered_calls (0..1); None if none
     recording_badge: str                # good / low / none / no_calls
-    last_synced_at: Optional[datetime]  # heartbeat, else newest call received (IST)
+    last_synced_at: Optional[datetime]  # last seen: heartbeat / batch / upload, else newest call received (IST)
     last_call_at: Optional[datetime]    # newest call start time (IST), either channel
-    sync_badge: str                     # active / stale / critical / no_data
+    # Live status (see agent_status_service).
+    status: str = status_svc.NEVER_SYNCED  # online / offline / off_hours / never_synced
+    offline_since: Optional[datetime] = None  # Offline only: last seen (IST)
+    app_active: bool = False            # seen < OFFLINE_AFTER_MINUTES ago (meaningful off hours)
+    # From the status checks / offline episodes (office time only).
+    offline_count_today: int = 0
+    offline_minutes_today: int = 0
+    offline_count_7d: int = 0
+    online_rate_7d: Optional[float] = None  # online ÷ checks in 7 days (0..1); None if no checks
+    calls_after_hours_7d: int = 0       # answered phone calls outside office hours, 7 days
+    checks_today: list[CheckPoint] = field(default_factory=list)
     # The same coverage numbers for WhatsApp calls (the fields above are phone only).
     whatsapp_answered_calls: int = 0
     whatsapp_recordings: int = 0
@@ -74,16 +85,56 @@ class AgentHealth:
     whatsapp_recording_badge: str = "no_calls"
     # What the active phone last reported in its heartbeat; None if never.
     recording_sources: Optional[dict] = None
+    app_version: Optional[str] = None
+    issues: list[Issue] = field(default_factory=list)
 
 
 @dataclass
 class HealthResult:
     generated_at: datetime  # `now`, IST
+    office_hours_now: bool  # is `now` inside office hours
+    offline_after_minutes: int
+    today_slots: list[datetime]  # today's status-check slots (IST); empty on a day off
     agents: list[AgentHealth]
 
 
 def _ist(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(IST) if dt else None
+
+
+def _offline_stats(db: Session, agent_ids: list[str], now: datetime) -> dict[str, dict]:
+    """offline_count_today / minutes_today / count_7d, online_rate_7d and
+    today's check points, per agent."""
+    stats: dict[str, dict] = defaultdict(lambda: dict(
+        offline_count_today=0, offline_minutes_today=0, offline_count_7d=0,
+        online_rate_7d=None, checks_today=[]))
+    if not agent_ids:
+        return stats
+    day_start = datetime.combine(office_hours.local_date(now), datetime.min.time(), office_hours.tz())
+
+    E = models.AgentOfflineEpisode
+    for ep in db.query(E).filter(E.agent_id.in_(agent_ids), E.detected_at >= now - WEEK).all():
+        s = stats[ep.agent_id]
+        s["offline_count_7d"] += 1
+        if ep.detected_at >= day_start:
+            s["offline_count_today"] += 1
+            s["offline_minutes_today"] += (
+                ep.duration_minutes if ep.ended_at is not None else status_svc.episode_minutes(ep, now))
+
+    C = models.AgentStatusCheck
+    rates = (
+        db.query(C.agent_id,
+                 func.count(C.id).filter(C.status.in_((status_svc.ONLINE, status_svc.OFFLINE))),
+                 func.count(C.id).filter(C.status == status_svc.ONLINE))
+        .filter(C.agent_id.in_(agent_ids), C.slot_at >= now - WEEK)
+        .group_by(C.agent_id).all()
+    )
+    for agent_id, total, online in rates:
+        stats[agent_id]["online_rate_7d"] = round(online / total, 4) if total else None
+    for c in (db.query(C).filter(C.agent_id.in_(agent_ids), C.slot_at >= day_start)
+              .order_by(C.slot_at).all()):
+        stats[c.agent_id]["checks_today"].append(CheckPoint(_ist(c.slot_at), c.status))
+    return stats
 
 
 def agent_health(
@@ -95,20 +146,19 @@ def agent_health(
     now: Optional[datetime] = None,
 ) -> HealthResult:
     """Health of every active agent (or just `agent_id`), sorted by name.
-    Naive datetimes are India time. Aggregation is one grouped query."""
+    Naive datetimes are India time. Aggregation is one grouped query plus the
+    status-check / episode lookups."""
     Call = models.Call
-    now = now or datetime.now(timezone.utc)
+    now = now or clock.now()
     not_future = Call.started_at <= now
     in_range = (Call.started_at >= as_ist(since)) & not_future
     if until is not None:
         in_range = in_range & (Call.started_at < as_ist(until))
+    days = max(1, round(((as_ist(until) if until else now) - as_ist(since)) / timedelta(days=1)))
+    answered_direction = func.lower(func.trim(Call.direction)).in_(ANSWERED_DIRECTIONS) & (Call.duration_sec > 0)
     # Answered = incoming/outgoing with talk time. Only these expect a recording,
     # so only these form the coverage denominator (and numerator).
-    answered_any = (
-        in_range
-        & func.lower(func.trim(Call.direction)).in_(ANSWERED_DIRECTIONS)
-        & (Call.duration_sec > 0)
-    )
+    answered_any = in_range & answered_direction
     uploading = (Call.recording_status == "pending") & (Call.created_at >= now - RECORDING_GRACE)
 
     def coverage_columns(channel: str, prefix: str) -> list:
@@ -119,44 +169,52 @@ def agent_health(
             func.count(Call.id).filter(answered, uploading).label(f"{prefix}uploading"),
         ]
 
+    # Answered phone calls in the last 7 days that started outside every office window.
+    windows = office_hours.windows_between(now - WEEK, now)
+    in_office = or_(*[and_(Call.started_at >= s, Call.started_at < e) for s, e in windows]) if windows else false()
+    after_hours = (Call.started_at >= now - WEEK) & not_future & answered_direction \
+        & (Call.channel == CHANNEL_PHONE) & ~in_office
+
     per_user = (
         db.query(
             Call.user_id.label("user_id"),
             *coverage_columns(CHANNEL_PHONE, ""),
             *coverage_columns(CHANNEL_WHATSAPP, "wa_"),
             func.max(Call.started_at).filter(not_future).label("last_call_at"),
+            func.count(Call.id).filter(in_range, Call.channel == CHANNEL_PHONE).label("phone_any"),
+            func.count(Call.id).filter(in_range, Call.recording_status == "too_large").label("too_large"),
+            func.count(Call.id).filter(in_range, Call.channel == CHANNEL_WHATSAPP).label("wa_any"),
+            func.count(Call.id).filter(in_range, Call.channel == CHANNEL_WHATSAPP,
+                                       Call.recording_status == "uploaded").label("wa_uploaded_any"),
+            func.count(Call.id).filter(after_hours).label("after_hours"),
         )
         .group_by(Call.user_id)
         .subquery()
     )
-    # "Last sync" comes from the active phone only: a replaced phone's last
-    # heartbeat or calls must not make the new one look alive.
-    active_phone = (
-        db.query(
-            models.Device.user_id.label("user_id"),
-            func.max(models.Device.last_synced_at).label("last_heartbeat_at"),
-            func.max(Call.created_at).label("last_call_received_at"),  # all time, not just the range
-            models.Device.recording_sources.label("recording_sources"),
-        )
-        .outerjoin(Call, Call.device_id == models.Device.id)
-        .filter(models.Device.deactivated_at.is_(None))
-        # One active device per user, so this adds no groups.
-        .group_by(models.Device.user_id, models.Device.id)
-        .subquery()
-    )
+    active_phone = status_svc.active_phone_subquery(db)
+
+    def n(col):
+        return func.coalesce(col, 0)
+
     q = (
         db.query(
             models.User.id,
             models.User.name,
-            func.coalesce(per_user.c.answered, 0).label("answered"),
-            func.coalesce(per_user.c.recordings, 0).label("recordings"),
-            func.coalesce(per_user.c.uploading, 0).label("uploading"),
-            func.coalesce(per_user.c.wa_answered, 0).label("wa_answered"),
-            func.coalesce(per_user.c.wa_recordings, 0).label("wa_recordings"),
-            func.coalesce(per_user.c.wa_uploading, 0).label("wa_uploading"),
+            models.User.created_at,
+            n(per_user.c.answered).label("answered"),
+            n(per_user.c.recordings).label("recordings"),
+            n(per_user.c.uploading).label("uploading"),
+            n(per_user.c.wa_answered).label("wa_answered"),
+            n(per_user.c.wa_recordings).label("wa_recordings"),
+            n(per_user.c.wa_uploading).label("wa_uploading"),
+            n(per_user.c.phone_any).label("phone_any"),
+            n(per_user.c.too_large).label("too_large"),
+            n(per_user.c.wa_any).label("wa_any"),
+            n(per_user.c.wa_uploaded_any).label("wa_uploaded_any"),
+            n(per_user.c.after_hours).label("after_hours"),
             active_phone.c.recording_sources,
-            func.coalesce(active_phone.c.last_heartbeat_at, active_phone.c.last_call_received_at)
-            .label("last_synced_at"),
+            active_phone.c.app_version,
+            active_phone.c.last_seen_at,
             per_user.c.last_call_at,
         )
         .outerjoin(per_user, per_user.c.user_id == models.User.id)
@@ -166,11 +224,23 @@ def agent_health(
     if agent_id is not None:
         q = q.filter(models.User.id == str(agent_id))
 
+    rows = q.order_by(models.User.name).all()
+    offline = _offline_stats(db, [r.id for r in rows], now)
     agents = []
-    for r in q.order_by(models.User.name).all():
+    for r in rows:
         # An upload counted for a call that is (oddly) not "expected" can't push coverage past 100%.
         recordings = min(r.recordings, r.answered)
         wa_recordings = min(r.wa_recordings, r.wa_answered)
+        st = status_svc.agent_status(r.last_seen_at, now)
+        o = offline[r.id]
+        issues = build_issues(IssueInput(
+            status=st.status, last_seen_at=r.last_seen_at, agent_created_at=r.created_at,
+            offline_count_today=o["offline_count_today"], offline_minutes_today=o["offline_minutes_today"],
+            days=days, answered_calls=r.answered, recordings=recordings,
+            missing=r.answered - recordings, phone_calls_any=r.phone_any, too_large=r.too_large,
+            whatsapp_calls_any=r.wa_any, whatsapp_uploaded_any=r.wa_uploaded_any,
+            recording_sources=r.recording_sources, app_version=r.app_version,
+        ), now)
         agents.append(AgentHealth(
             user_id=r.id,
             name=r.name,
@@ -180,9 +250,13 @@ def agent_health(
             uploading=r.uploading,
             coverage=round(recordings / r.answered, 4) if r.answered else None,
             recording_badge=recording_badge(r.answered, recordings),
-            last_synced_at=_ist(r.last_synced_at),
+            last_synced_at=_ist(r.last_seen_at),
             last_call_at=_ist(r.last_call_at),
-            sync_badge=sync_badge(r.last_synced_at, now),
+            status=st.status,
+            offline_since=_ist(st.offline_since),
+            app_active=st.app_active,
+            calls_after_hours_7d=r.after_hours,
+            **o,
             whatsapp_answered_calls=r.wa_answered,
             whatsapp_recordings=wa_recordings,
             whatsapp_missing=r.wa_answered - wa_recordings,
@@ -190,8 +264,16 @@ def agent_health(
             whatsapp_coverage=round(wa_recordings / r.wa_answered, 4) if r.wa_answered else None,
             whatsapp_recording_badge=recording_badge(r.wa_answered, wa_recordings),
             recording_sources=r.recording_sources,
+            app_version=r.app_version,
+            issues=issues,
         ))
-    return HealthResult(generated_at=now.astimezone(IST), agents=agents)
+    return HealthResult(
+        generated_at=now.astimezone(IST),
+        office_hours_now=office_hours.is_office_time(now),
+        offline_after_minutes=config.office_settings.offline_after_minutes,
+        today_slots=[_ist(s) for s in office_hours.check_slots(office_hours.local_date(now))],
+        agents=agents,
+    )
 
 
 def health_report(
@@ -202,5 +284,5 @@ def health_report(
     now: Optional[datetime] = None,
 ) -> HealthResult:
     """What /admin/health shows: coverage over the last `days` days up to now."""
-    now = now or datetime.now(timezone.utc)
+    now = now or clock.now()
     return agent_health(db, since=now - timedelta(days=days), agent_id=agent_id, now=now)
