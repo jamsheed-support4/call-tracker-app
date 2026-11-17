@@ -444,3 +444,104 @@ def test_scheduler_off_when_disabled(office_settings):
     from app import scheduler
     office_settings(status_check_enabled=False)
     assert scheduler.start() is None
+
+
+# ---------- the job endpoint's end-of-day close (cron without the scheduler) ----------
+
+def post_job(api):
+    res = api.post("/internal/jobs/status-check", headers=TOKEN)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+@pytest.mark.parametrize("day,last_slot,day_end", [
+    (MON, (17, 45), (18, 0)),
+    (SAT, (15, 15), (15, 30)),
+])
+def test_job_endpoint_closes_the_office_day_once(api, make_agent, frozen_clock, day, last_slot, day_end):
+    make_agent("Asha", seen=at(day, 14, 0))
+    frozen_clock(at(day, *last_slot))
+    assert post_job(api)["episodes_opened"] == 1
+
+    frozen_clock(at(day, *day_end))
+    body = post_job(api)
+    assert (body["status"], body["episodes_closed"], body["slot_at"]) == ("end_of_day_closed", 1, None)
+    db = SessionLocal()
+    try:
+        [ep] = db.query(models.AgentOfflineEpisode).all()
+        assert ep.ended_at == at(day, *day_end)
+        assert db.query(models.Alert).filter(models.Alert.resolved_at.is_(None)).count() == 0
+        assert {a.resolved_at for a in db.query(models.Alert).all()} == {at(day, *day_end)}
+    finally:
+        db.close()
+
+    # Idempotent: a second call (or a later one that evening) does nothing.
+    assert post_job(api)["status"] == "outside_office_hours"
+    frozen_clock(at(day, 22, 0))
+    assert post_job(api)["status"] == "outside_office_hours"
+
+
+def test_job_endpoint_after_in_process_end_of_day_does_nothing(api, db, make_agent, frozen_clock):
+    make_agent("Asha", seen=at(MON, 14, 0))
+    run(db, at(MON, 17, 45))
+    job.run_end_of_day(db, now=at(MON, 18, 0))  # the scheduler got there first
+    frozen_clock(at(MON, 18, 0))
+    assert post_job(api)["status"] == "outside_office_hours"
+
+
+def test_job_endpoint_closes_a_missed_day_later_off_hours(api, make_agent, frozen_clock):
+    # Saturday's close never ran; a call on Sunday still catches it up, at 15:30.
+    make_agent("Asha", seen=at(SAT, 14, 0))
+    frozen_clock(at(SAT, 15, 15))
+    post_job(api)
+    frozen_clock(at(SUN, 11, 0))
+    assert post_job(api)["status"] == "end_of_day_closed"
+    db = SessionLocal()
+    try:
+        assert db.query(models.AgentOfflineEpisode).one().ended_at == at(SAT, 15, 30)
+    finally:
+        db.close()
+
+
+def test_job_endpoint_resolves_frequent_offline_at_day_end(api, db, make_agent, frozen_clock):
+    a = make_agent("Asha", seen=at(MON, 9, 0))
+    bounce(db, a, [(9, 45), (10, 45), (11, 45)])  # 3 episodes, all closed again
+    assert open_alerts(db) == ["frequent_offline"]
+    frozen_clock(at(MON, 18, 0))
+    body = post_job(api)
+    assert (body["status"], body["episodes_closed"]) == ("end_of_day_closed", 0)
+    assert open_alerts(db) == []
+
+
+def test_job_endpoint_before_the_day_ends_keeps_episodes_open(api, make_agent, frozen_clock):
+    # 07:00 Monday: nothing from a finished office day is open.
+    make_agent("Asha", seen=at(MON, 6, 0))
+    frozen_clock(at(MON, 7, 0))
+    assert post_job(api)["status"] == "outside_office_hours"
+
+
+def test_job_endpoint_end_of_day_runs_retention(api, db, make_agent, frozen_clock):
+    a = make_agent("Asha", seen=at(MON, 14, 0))
+    run(db, at(MON, 17, 45))
+    db.add(models.AgentStatusCheck(agent_id=a.id, slot_at=at(MON, 18) - timedelta(days=91),
+                                   status="online", created_at=at(MON, 18)))
+    db.commit()
+    frozen_clock(at(MON, 18, 0))
+    assert post_job(api)["checks_deleted"] == 1
+
+
+def test_job_endpoint_end_of_day_locked(api, make_agent, frozen_clock):
+    from sqlalchemy import text
+    make_agent("Asha", seen=at(MON, 14, 0))
+    frozen_clock(at(MON, 17, 45))
+    post_job(api)
+    frozen_clock(at(MON, 18, 0))
+    other = SessionLocal()
+    try:
+        assert other.execute(text("SELECT pg_try_advisory_xact_lock(:k)"),
+                             {"k": job.END_OF_DAY_LOCK}).scalar()
+        assert post_job(api)["status"] == "locked"
+    finally:
+        other.rollback()
+        other.close()
+    assert post_job(api)["status"] == "end_of_day_closed"

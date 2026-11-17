@@ -39,11 +39,13 @@ RAN = "ran"
 OUTSIDE_OFFICE_HOURS = "outside_office_hours"
 ALREADY_RECORDED = "already_recorded"
 LOCKED = "locked"
+END_OF_DAY_CLOSED = "end_of_day_closed"
 
 
 @dataclass
 class StatusCheckResult:
-    status: str                       # ran / outside_office_hours / already_recorded / locked
+    # ran / outside_office_hours / already_recorded / locked / end_of_day_closed
+    status: str
     slot_at: Optional[datetime] = None
     checked: int = 0                  # agents recorded for this slot by this run
     online: int = 0
@@ -52,6 +54,7 @@ class StatusCheckResult:
     episodes_opened: int = 0
     episodes_closed: int = 0
     alerts_created: list[str] = field(default_factory=list)  # alert types
+    checks_deleted: int = 0           # end_of_day_closed only: retention
 
 
 @dataclass
@@ -172,6 +175,25 @@ def _check_agent(db: Session, agent: status_svc.AgentSeen, status: str, now: dat
                title=f"{agent.name} offline for {format_duration(timedelta(minutes=minutes))}",
                detail=f"Last seen {format_seen(agent.last_seen_at, now)} (office hours only).",
                episode_id=episode.id, at=now)
+
+
+def run_job(db: Session, now: Optional[datetime] = None) -> StatusCheckResult:
+    """What /internal/jobs/status-check does, so an external cron alone can
+    drive everything: inside office hours, the status check; after office
+    hours, the end-of-day close if it hasn't run yet for a finished office
+    day (end_of_day_closed), else nothing (outside_office_hours). Every
+    outcome is safe to repeat."""
+    now = now or clock.now()
+    if office_hours.current_slot(now) is not None:
+        return run_status_check(db, now)
+    if not status_svc.end_of_day_pending(db, now):
+        db.rollback()  # end the read-only transaction
+        return StatusCheckResult(OUTSIDE_OFFICE_HOURS)
+    eod = run_end_of_day(db, now)
+    if eod.status == LOCKED:  # the in-process end-of-day run has it
+        return StatusCheckResult(LOCKED)
+    return StatusCheckResult(END_OF_DAY_CLOSED, episodes_closed=eod.episodes_closed,
+                             checks_deleted=eod.checks_deleted)
 
 
 def run_end_of_day(db: Session, now: Optional[datetime] = None) -> EndOfDayResult:

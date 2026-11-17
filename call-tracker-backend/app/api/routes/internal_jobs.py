@@ -5,8 +5,9 @@ nothing else: login tokens and the integration key aren't accepted here. Unset
 token = the endpoints are off (503), never open.
 
 Safe to call next to the in-process scheduler (app/scheduler.py), e.g. every
-30 minutes from cron: outside office hours a run does nothing (200), and a
-slot already recorded is a no-op.
+30 minutes from cron plus once at each office day's end: a slot already
+recorded is a no-op; after office hours the call runs that day's end-of-day
+close once if it hasn't run yet, and otherwise does nothing (200).
 """
 import secrets
 from dataclasses import asdict
@@ -39,10 +40,12 @@ def require_job_token(token: Optional[str] = Security(job_token_header)) -> None
 
 @router.post("/internal/jobs/status-check", dependencies=[Depends(require_job_token)])
 def status_check(db: Session = Depends(get_db)):
-    """Record the current office-hours slot for every active agent (see
-    status_check_service). status: ran / outside_office_hours /
-    already_recorded / locked (another run is in progress)."""
-    result = status_check_service.run_status_check(db)
+    """Inside office hours: record the current slot for every active agent.
+    After office hours: close the finished office day's open offline episodes
+    and alerts if that hasn't happened yet (see status_check_service.run_job).
+    status: ran / already_recorded / end_of_day_closed / outside_office_hours
+    (nothing to do) / locked (another run is in progress)."""
+    result = status_check_service.run_job(db)
     body = asdict(result)
     body["slot_at"] = result.slot_at.astimezone(IST) if result.slot_at else None
     return body

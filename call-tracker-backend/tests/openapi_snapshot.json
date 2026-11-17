@@ -3337,7 +3337,7 @@
     },
     "/internal/jobs/status-check": {
       "post": {
-        "description": "Record the current office-hours slot for every active agent (see\nstatus_check_service). status: ran / outside_office_hours /\nalready_recorded / locked (another run is in progress).",
+        "description": "Inside office hours: record the current slot for every active agent.\nAfter office hours: close the finished office day's open offline episodes\nand alerts if that hasn't happened yet (see status_check_service.run_job).\nstatus: ran / already_recorded / end_of_day_closed / outside_office_hours\n(nothing to do) / locked (another run is in progress).",
         "operationId": "status_check_internal_jobs_status_check_post",
         "responses": {
           "200": {

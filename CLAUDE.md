@@ -129,8 +129,12 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   hours; at most one open alert per agent and type. Thresholds:
   `ALERT_LONG_OFFLINE_MINUTES`, `ALERT_FREQUENT_OFFLINE_COUNT`.
   `POST /internal/jobs/status-check` (header `X-Internal-Job-Token` =
-  `INTERNAL_JOB_TOKEN`; unset = 503) runs it for an external cron; it is a 200
-  no-op off hours or for a slot already recorded. Local token:
+  `INTERNAL_JOB_TOKEN`; unset = 503) runs it for an external cron: in office
+  hours it records the slot (a 200 no-op if already recorded); after office
+  hours it runs the end-of-day close if anything from a finished office day is
+  still open (`end_of_day_closed`), else does nothing (`outside_office_hours`).
+  Cron (Asia/Kolkata): `15,45 9-17 * * 1-6`, `0 18 * * 1-5`, `30 15 * * 6`.
+  Local token:
   `local-dev-job-token`. Admin API: `/admin/alerts*`,
   `/admin/agents/{id}/status-history`. `LATEST_APP_VERSION` drives the
   `app_outdated` issue (heartbeat now accepts `app_version`).

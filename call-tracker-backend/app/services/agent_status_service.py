@@ -152,28 +152,49 @@ def note_seen(db: Session, agent_id: str, at: datetime) -> None:
         close_episode(db, episode, at)
 
 
+def _day_end(at: datetime) -> datetime:
+    """End of the office day `at` falls on (`at` itself on a day off)."""
+    window = office_hours.office_window(office_hours.local_date(at))
+    return window[1] if window else at
+
+
+def _finished_day_items(db: Session, now: datetime):
+    """Open episodes and open frequent_offline alerts whose office day has
+    ended by `now`, each with that day's end."""
+    episodes = [
+        (e, _day_end(e.detected_at))
+        for e in db.query(models.AgentOfflineEpisode)
+        .filter(models.AgentOfflineEpisode.ended_at.is_(None)).all()
+    ]
+    alerts = [
+        (a, _day_end(a.created_at))
+        for a in db.query(models.Alert)
+        .filter(models.Alert.type == alert_service.FREQUENT_OFFLINE,
+                models.Alert.resolved_at.is_(None)).all()
+    ]
+    return ([(e, end) for e, end in episodes if end <= now],
+            [(a, end) for a, end in alerts if end <= now])
+
+
+def end_of_day_pending(db: Session, now: datetime) -> bool:
+    """Whether an end-of-day close is still due: something from an office day
+    that has ended is still open. False once the close has run (idempotent)."""
+    episodes, alerts = _finished_day_items(db, now)
+    return bool(episodes or alerts)
+
+
 def close_finished_days(db: Session, now: datetime) -> int:
     """End of office day: close every open episode whose office day has ended
     (at that day's end, so offline minutes never run overnight), and resolve
     frequent_offline alerts from finished days. Safe to run any time; also
     catches up after a missed end-of-day run. Returns episodes closed."""
-    closed = 0
-    for episode in (db.query(models.AgentOfflineEpisode)
-                    .filter(models.AgentOfflineEpisode.ended_at.is_(None)).all()):
-        window = episode_day_window(episode)
-        day_end = window[1] if window else episode.detected_at
-        if day_end <= now:
-            close_episode(db, episode, day_end)
-            closed += 1
-    for alert in (db.query(models.Alert)
-                  .filter(models.Alert.type == alert_service.FREQUENT_OFFLINE,
-                          models.Alert.resolved_at.is_(None)).all()):
-        window = office_hours.office_window(office_hours.local_date(alert.created_at))
-        day_end = window[1] if window else alert.created_at
-        if day_end <= now:
-            alert.resolved_at = day_end
+    episodes, alerts = _finished_day_items(db, now)
+    for episode, day_end in episodes:
+        close_episode(db, episode, day_end)
+    for alert, day_end in alerts:
+        alert.resolved_at = day_end
     db.flush()
-    return closed
+    return len(episodes)
 
 
 # ---------- /admin/agents/{id}/status-history ----------
