@@ -58,6 +58,41 @@
   --color-muted-tint: var(--t-muted-tint);
   --color-muted-ink: var(--t-muted-ink);
 
+  /* Agent avatars: six soft background/text pairs (all 4.5:1 or better),
+     picked per agent from its id. */
+  --color-avatar-1: var(--t-avatar-1);
+  --color-avatar-1-ink: var(--t-avatar-1-ink);
+  --color-avatar-2: var(--t-avatar-2);
+  --color-avatar-2-ink: var(--t-avatar-2-ink);
+  --color-avatar-3: var(--t-avatar-3);
+  --color-avatar-3-ink: var(--t-avatar-3-ink);
+  --color-avatar-4: var(--t-avatar-4);
+  --color-avatar-4-ink: var(--t-avatar-4-ink);
+  --color-avatar-5: var(--t-avatar-5);
+  --color-avatar-5-ink: var(--t-avatar-5-ink);
+  --color-avatar-6: var(--t-avatar-6);
+  --color-avatar-6-ink: var(--t-avatar-6-ink);
+
+  /* The health page's agent side panel. */
+  --animate-slide-in-right: slide-in-right 200ms ease-out;
+  --animate-fade-in: fade-in 200ms ease-out;
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
   /* Type — Lato throughout */
   --font-sans: var(--font-lato), ui-sans-serif, system-ui, sans-serif;
 
@@ -137,6 +172,19 @@
   --t-muted-tint: #f2f2f6;
   --t-muted-ink: #5c5c7a;
 
+  --t-avatar-1: #e6ecfd; /* blue */
+  --t-avatar-1-ink: #2f4bb8;
+  --t-avatar-2: #efe9fb; /* violet */
+  --t-avatar-2-ink: #5b3aa8;
+  --t-avatar-3: #e1f3f0; /* teal */
+  --t-avatar-3-ink: #17665e;
+  --t-avatar-4: #fbefdf; /* amber */
+  --t-avatar-4-ink: #8a5208;
+  --t-avatar-5: #fbe8ef; /* rose */
+  --t-avatar-5-ink: #9b2c5a;
+  --t-avatar-6: #e9edf2; /* slate */
+  --t-avatar-6-ink: #3d4b5c;
+
   --t-shadow-popover: 0 8px 24px rgb(28 29 33 / 0.08), 0 2px 6px rgb(28 29 33 / 0.04);
 }
 
@@ -179,6 +227,19 @@
   --t-accent-ink: #b9bbe6; /* 7.2:1 */
   --t-muted-tint: #292a35;
   --t-muted-ink: #b4b4c8; /* 7.0:1 */
+
+  --t-avatar-1: #26304f;
+  --t-avatar-1-ink: #b3c4fb;
+  --t-avatar-2: #322a4a;
+  --t-avatar-2-ink: #cdb8f5;
+  --t-avatar-3: #1f3a37;
+  --t-avatar-3-ink: #8fdcd2;
+  --t-avatar-4: #3d3223;
+  --t-avatar-4-ink: #f2c88a;
+  --t-avatar-5: #3f2733;
+  --t-avatar-5-ink: #f4a8c6;
+  --t-avatar-6: #2b313a;
+  --t-avatar-6-ink: #c3ccd8;
 
   --t-shadow-popover: 0 8px 24px rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.25);
 }

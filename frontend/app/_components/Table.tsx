@@ -5,8 +5,9 @@ import type { ReactNode, ThHTMLAttributes, TdHTMLAttributes } from "react";
 // The kit's list widgets: a tinted header strip in 12px bold muted, then
 // 14px rows on white with generous height and hairline dividers.
 
-export function Table({ children }: { children: ReactNode }) {
-  return <table className="w-full table-auto border-collapse text-body">{children}</table>;
+// `className` adds to (or, with `table-fixed`, replaces) the auto layout.
+export function Table({ className = "", children }: { className?: string; children: ReactNode }) {
+  return <table className={`w-full border-collapse text-body ${className.includes("table-fixed") ? "" : "table-auto"} ${className}`}>{children}</table>;
 }
 
 export function THead({ children }: { children: ReactNode }) {

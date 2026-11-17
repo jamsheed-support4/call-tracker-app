@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import ConfirmProvider from "@/app/_components/ConfirmProvider";
+import { PageHeadingProvider } from "@/app/_components/PageHeading";
 import Sidebar from "@/app/_components/Sidebar";
 import ToastProvider from "@/app/_components/ToastProvider";
 import TopBar from "@/app/_components/TopBar";
@@ -10,13 +11,15 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <ToastProvider>
       <ConfirmProvider>
-        <div className="min-h-screen bg-canvas text-ink">
-          <Sidebar />
-          <div className="flex min-h-screen flex-col pl-rail">
-            <TopBar />
-            <main className="flex-1 px-gutter pb-gutter">{children}</main>
+        <PageHeadingProvider>
+          <div className="min-h-screen bg-canvas text-ink">
+            <Sidebar />
+            <div className="flex min-h-screen flex-col pl-rail">
+              <TopBar />
+              <main className="flex-1 px-gutter pb-gutter">{children}</main>
+            </div>
           </div>
-        </div>
+        </PageHeadingProvider>
       </ConfirmProvider>
     </ToastProvider>
   );
