@@ -22,8 +22,9 @@ export const NAV_ITEMS: NavItem[] = [
     href: "/health",
     label: "Health",
     icon: "health",
-    subtitle: "Recording gaps and phone sync status, active agents",
+    subtitle: "Who's online, offline history, recording gaps and phone setup",
   },
+  { href: "/alerts", label: "Alerts", icon: "bell", subtitle: "Offline and never-synced agents" },
 ];
 
 // "/" only matches itself; every other item also owns its sub-routes, so

@@ -321,7 +321,21 @@ export async function deleteAgent(id: string): Promise<void> {
 }
 
 export type RecordingBadge = "good" | "low" | "none" | "no_calls";
-export type SyncBadge = "active" | "stale" | "critical" | "no_data";
+// Live, computed by the backend: online / offline only inside office hours.
+export type AgentStatus = "online" | "offline" | "off_hours" | "never_synced";
+export type Severity = "high" | "medium" | "low";
+
+// One specific problem with an agent's phone or data, with how to fix it.
+export type HealthIssue = {
+  code: string; // offline / frequent_offline / never_synced / recording_gaps / ...
+  severity: Severity;
+  title: string;
+  detail: string;
+  fix: string;
+};
+
+// One 30-minute office-hours status check.
+export type CheckPoint = { slot_at: string; status: "online" | "offline" | "never_synced" };
 
 export type AgentHealth = {
   user_id: string;
@@ -332,11 +346,20 @@ export type AgentHealth = {
   uploading: number; // fresh pending calls, not counted as missing yet
   coverage: number | null; // fraction 0..1; null when no answered calls
   recording_badge: RecordingBadge;
-  last_synced_at: string | null; // ISO with +05:30 offset
+  last_synced_at: string | null; // last seen (heartbeat, call batch or upload), ISO +05:30
   last_call_at: string | null;
-  sync_badge: SyncBadge;
-  // The fields above cover phone calls; these are the same for WhatsApp calls.
-  // All absent from backends older than the WhatsApp release.
+  status: AgentStatus;
+  offline_since: string | null; // offline only: last seen
+  app_active: boolean; // seen within offline_after_minutes (shown off hours)
+  offline_count_today: number;
+  offline_minutes_today: number; // office minutes only
+  offline_count_7d: number;
+  online_rate_7d: number | null; // 0..1 of office-hour checks; null before any check
+  calls_after_hours_7d: number; // answered phone calls outside office hours
+  checks_today: CheckPoint[];
+  issues: HealthIssue[]; // worst first
+  app_version: string | null;
+  // The coverage fields above cover phone calls; these are the same for WhatsApp calls.
   whatsapp_answered_calls?: number;
   whatsapp_recordings?: number;
   whatsapp_missing?: number;
@@ -359,6 +382,9 @@ export type RecordingSources = {
 export type HealthReport = {
   days: number;
   generated_at: string;
+  office_hours_now: boolean;
+  offline_after_minutes: number;
+  today_slots: string[]; // today's check slots (17 weekdays, 12 Saturday, none Sunday)
   agents: AgentHealth[]; // active agents only
 };
 
@@ -366,6 +392,58 @@ export async function getHealth(days = 7): Promise<HealthReport> {
   const res = await apiFetch(`/admin/health?days=${days}`);
   if (!res.ok) throw new Error("Failed to load health report");
   return res.json();
+}
+
+// --- alerts (in-dashboard; created by the backend's 30-minute status check) ---
+export type AlertType = "agent_offline" | "agent_offline_long" | "frequent_offline" | "never_synced";
+
+export type Alert = {
+  id: string;
+  agent_id: string;
+  agent_name: string;
+  type: AlertType;
+  severity: Severity;
+  title: string;
+  detail: string | null;
+  created_at: string;
+  resolved_at: string | null;
+  read_at: string | null;
+};
+
+export type AlertPage = { items: Alert[]; total: number; unread: number };
+
+export async function getAlerts(params: {
+  status?: "open" | "resolved" | "all";
+  agent_id?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<AlertPage> {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const res = await apiFetch(`/admin/alerts?${q.toString()}`);
+  if (!res.ok) throw new Error("Failed to load alerts");
+  return res.json();
+}
+
+export async function getUnreadAlertCount(): Promise<number> {
+  const res = await apiFetch("/admin/alerts/unread-count");
+  if (!res.ok) throw new Error("Failed to load alerts");
+  return (await res.json()).unread;
+}
+
+// Both return the new unread count.
+export async function markAlertRead(id: string): Promise<number> {
+  const res = await apiFetch(`/admin/alerts/${id}/read`, { method: "POST" });
+  if (!res.ok) throw new Error("Failed to mark the alert read");
+  return (await res.json()).unread;
+}
+
+export async function markAllAlertsRead(): Promise<number> {
+  const res = await apiFetch("/admin/alerts/read-all", { method: "POST" });
+  if (!res.ok) throw new Error("Failed to mark alerts read");
+  return (await res.json()).unread;
 }
 
 // Missed-call callback report. Speed buckets count called-back cases only.
