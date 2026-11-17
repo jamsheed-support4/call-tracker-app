@@ -18,7 +18,8 @@ from app.core import config, office_hours
 from app.db.session import SessionLocal
 from app.services import status_check_service
 
-log = logging.getLogger(__name__)
+# Under uvicorn's logger so INFO lines reach the console (and Render logs).
+log = logging.getLogger("uvicorn.error.scheduler")
 
 # A run that starts more than this late (e.g. a blocked loop) is dropped;
 # the next slot runs normally.

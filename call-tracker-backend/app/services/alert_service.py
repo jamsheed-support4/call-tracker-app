@@ -24,7 +24,8 @@ from app import models
 from app.core import office_hours
 from app.models.utils import new_uuid
 
-log = logging.getLogger(__name__)
+# Under uvicorn's logger so INFO lines reach the console (and Render logs).
+log = logging.getLogger("uvicorn.error.alerts")
 
 AGENT_OFFLINE = "agent_offline"
 AGENT_OFFLINE_LONG = "agent_offline_long"
