@@ -1049,6 +1049,16 @@
             "title": "Office Hours Now",
             "type": "boolean"
           },
+          "office_hours_today": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OfficeWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "offline_after_minutes": {
             "title": "Offline After Minutes",
             "type": "integer"
@@ -1068,6 +1078,7 @@
           "office_hours_now",
           "offline_after_minutes",
           "today_slots",
+          "office_hours_today",
           "agents"
         ],
         "title": "HealthReport",
@@ -1290,6 +1301,26 @@
           "page_size"
         ],
         "title": "IntegrationCallPage",
+        "type": "object"
+      },
+      "OfficeWindow": {
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "OfficeWindow",
         "type": "object"
       },
       "OfflineEpisodeOut": {

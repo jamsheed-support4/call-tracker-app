@@ -237,8 +237,10 @@ def test_report_level_fields(db):
     r = health_service.health_report(db, now=NOW)
     assert (r.office_hours_now, r.offline_after_minutes, len(r.today_slots)) == (True, 30, 17)
     r = health_service.health_report(db, now=at(SUN, 12))
-    assert (r.office_hours_now, r.today_slots) == (False, [])
-    assert len(health_service.health_report(db, now=at(SAT, 20)).today_slots) == 12
+    assert (r.office_hours_now, r.today_slots, r.office_hours_today) == (False, [], None)
+    sat = health_service.health_report(db, now=at(SAT, 20))
+    assert len(sat.today_slots) == 12
+    assert (sat.office_hours_today["start"], sat.office_hours_today["end"]) == (at(SAT, 9, 45), at(SAT, 15, 30))
 
 
 @pytest.mark.parametrize("started,after", [
