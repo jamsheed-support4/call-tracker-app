@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 from app import models
 from app.core.constants import IST
 from app.core.security import create_token
-from app.services import connect_code
+from app.core import clock
+from app.services import agent_status_service, connect_code
 from app.services.errors import Unauthorized
 
 # Same text for an unknown code and a disabled agent, so the endpoint never
@@ -218,22 +219,34 @@ def connect_device(
 
 def record_heartbeat(
     db: Session, user: models.User, *, recording_sources: Optional[dict] = None,
+    app_version: Optional[str] = None,
 ) -> Optional[datetime]:
-    """Stamp the user's active device as synced now (replaced phones keep their
-    last stamp), and store recording_sources on it when reported (None keeps
-    what it has). Returns the time (UTC), or None if the user has no active
-    device. Commits."""
-    now = datetime.now(timezone.utc)
+    """Stamp the user's active device as seen now ("last seen"; replaced phones
+    keep their last stamp), and store recording_sources / app_version on it
+    when reported (None keeps what it has). Also ends the agent's open offline
+    episode. Any hour, any day: office hours never block this. Returns the
+    time (UTC), or None if the user has no active device. Commits."""
+    now = clock.now()
     values = {models.Device.last_synced_at: now}
     if recording_sources is not None:
         values[models.Device.recording_sources] = recording_sources
+    if app_version is not None:
+        values[models.Device.app_version] = app_version
     updated = (
         db.query(models.Device)
         .filter(active_device_filter(user.id))
         .update(values, synchronize_session=False)
     )
+    if updated:
+        agent_status_service.note_seen(db, user.id, now)
     db.commit()
     return now if updated else None
+
+
+def mark_seen(db: Session, user: models.User) -> Optional[datetime]:
+    """The phone synced calls or uploaded a recording: update last seen the
+    same way a heartbeat does (two cheap indexed statements). Commits."""
+    return record_heartbeat(db, user)
 
 
 def check_device_binding(

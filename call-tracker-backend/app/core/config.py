@@ -1,4 +1,8 @@
+import json
+from datetime import time
+from functools import lru_cache
 from typing import Literal, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -78,3 +82,127 @@ class IntegrationSettings(BaseSettings):
         return self.integration_api_key.get_secret_value().strip() or None
 
 integration_settings = IntegrationSettings()
+
+
+# ---------------------------------------------------------------------------
+# Office hours, agent status and alerts (see app/core/office_hours.py)
+# ---------------------------------------------------------------------------
+DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # index = date.weekday()
+DEFAULT_OFFICE_HOURS = (
+    '{"mon":"09:45-18:00","tue":"09:45-18:00","wed":"09:45-18:00","thu":"09:45-18:00",'
+    '"fri":"09:45-18:00","sat":"09:45-15:30","sun":null}'
+)
+
+
+def _parse_hhmm(value: str) -> time:
+    hh, sep, mm = value.strip().partition(":")
+    if not sep or len(hh) != 2 or len(mm) != 2 or not (hh + mm).isdigit():
+        raise ValueError(f"{value!r} is not HH:MM")
+    try:
+        return time(int(hh), int(mm))
+    except ValueError as e:  # 24:00, 09:60 ...
+        raise ValueError(f"{value!r} is not a valid HH:MM time") from e
+
+
+@lru_cache(maxsize=16)  # parsed on every office-hours lookup; the result is never mutated
+def parse_office_hours(raw: str) -> dict[str, Optional[tuple[time, time]]]:
+    """OFFICE_HOURS JSON -> {day: (start, end) or None}. Every day key must be
+    present (null = off), start < end, both HH:MM. Raises ValueError."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"OFFICE_HOURS is not valid JSON: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("OFFICE_HOURS must be a JSON object keyed by day (mon..sun)")
+    unknown = set(data) - set(DAY_KEYS)
+    missing = set(DAY_KEYS) - set(data)
+    if unknown or missing:
+        raise ValueError(
+            f"OFFICE_HOURS needs exactly the keys {', '.join(DAY_KEYS)} "
+            f"(unknown: {sorted(unknown) or '-'}, missing: {sorted(missing) or '-'})")
+    hours: dict[str, Optional[tuple[time, time]]] = {}
+    for day in DAY_KEYS:
+        value = data[day]
+        if value is None:
+            hours[day] = None
+            continue
+        if not isinstance(value, str) or "-" not in value:
+            raise ValueError(f"OFFICE_HOURS[{day!r}] must be \"HH:MM-HH:MM\" or null, got {value!r}")
+        start_s, _, end_s = value.partition("-")
+        start, end = _parse_hhmm(start_s), _parse_hhmm(end_s)
+        if start >= end:
+            raise ValueError(f"OFFICE_HOURS[{day!r}]: start {start_s} must be before end {end_s}")
+        hours[day] = (start, end)
+    return hours
+
+
+class OfficeSettings(BaseSettings):
+    """Office hours drive the agent status label, offline counts and alerts,
+    never whether sync is accepted (that is 24/7). Built at import, so a bad
+    value stops the app at startup."""
+    office_hours: str = DEFAULT_OFFICE_HOURS
+    timezone: str = "Asia/Kolkata"
+    # Seen less than this long ago = Online; exactly this long = Offline.
+    offline_after_minutes: PositiveInt = 30
+    # The in-process 30-minute status check (off e.g. on staging). The manual
+    # /internal/jobs/status-check endpoint works either way.
+    status_check_enabled: bool = True
+    # Header X-Internal-Job-Token for /internal/jobs/*. Unset = endpoint off (503).
+    internal_job_token: Optional[SecretStr] = None
+    alert_long_offline_minutes: PositiveInt = 120
+    alert_frequent_offline_count: PositiveInt = 3
+    # An agent this long after creation with no sync gets a never_synced alert.
+    alert_never_synced_hours: PositiveInt = 24
+    # Status-check rows older than this are deleted (daily, at end of office day).
+    status_check_retention_days: PositiveInt = 90
+    # Newest Android app version ("1.4.0"). Unset = no app_outdated issue.
+    latest_app_version: Optional[str] = None
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @field_validator("office_hours")
+    @classmethod
+    def _valid_office_hours(cls, v: str) -> str:
+        parse_office_hours(v)
+        return v
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError) as e:
+            raise ValueError(f"TIMEZONE {v!r} is not a known IANA time zone") from e
+        return v
+
+    @field_validator("latest_app_version")
+    @classmethod
+    def _valid_latest_version(cls, v: Optional[str]) -> Optional[str]:
+        v = (v or "").strip() or None
+        if v is not None and parse_version(v) is None:
+            raise ValueError(f"LATEST_APP_VERSION {v!r} must look like 1.4 or 1.4.0")
+        return v
+
+    @property
+    def hours(self) -> dict[str, Optional[tuple[time, time]]]:
+        return parse_office_hours(self.office_hours)
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    def job_token(self) -> Optional[str]:
+        if self.internal_job_token is None:
+            return None
+        return self.internal_job_token.get_secret_value().strip() or None
+
+
+def parse_version(v: Optional[str]) -> Optional[tuple[int, ...]]:
+    """'1.3.1' -> (1, 3, 1); anything else (None, '1.3-beta', 'seed') -> None."""
+    parts = (v or "").strip().split(".")
+    if not parts or not all(p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+office_settings = OfficeSettings()

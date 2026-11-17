@@ -99,31 +99,30 @@ def people(make_agent, make_user):
     return SimpleNamespace(asha=asha, binu=binu, chitra=chitra, dev=dev, esha=esha, farid=farid)
 
 
+def _core(a: AgentHealth) -> tuple:
+    return (a.name, a.answered_calls, a.recordings, a.missing, a.uploading, a.coverage,
+            a.recording_badge, a.last_synced_at, a.last_call_at, a.status, a.app_active)
+
+
 def test_health_known_dataset(db, people):
+    # NOW is a Sunday: every agent that ever synced is Off hours.
     p = people
     r = health_report(db, 7, now=NOW)
     assert r.generated_at == NOW and r.generated_at.utcoffset() == timedelta(hours=5, minutes=30)
-    assert r.agents == [
-        AgentHealth(p.asha.id, "Asha", answered_calls=4, recordings=3, missing=1, uploading=1,
-                    coverage=0.75, recording_badge="low",
-                    last_synced_at=NOW - timedelta(hours=30),
-                    last_call_at=NOW - timedelta(minutes=15), sync_badge="stale"),
-        AgentHealth(p.binu.id, "Binu", answered_calls=5, recordings=5, missing=0, uploading=0,
-                    coverage=1.0, recording_badge="good",
-                    last_synced_at=NOW - timedelta(hours=80),
-                    last_call_at=NOW - timedelta(days=4), sync_badge="critical"),
-        AgentHealth(p.chitra.id, "Chitra", answered_calls=0, recordings=0, missing=0, uploading=0,
-                    coverage=None, recording_badge="no_calls", last_synced_at=None,
-                    last_call_at=None, sync_badge="no_data"),
-        AgentHealth(p.esha.id, "Esha", answered_calls=5, recordings=4, missing=1, uploading=0,
-                    coverage=0.8, recording_badge="good",
-                    last_synced_at=NOW - timedelta(hours=1),
-                    last_call_at=NOW - timedelta(days=1), sync_badge="active"),
-        AgentHealth(p.farid.id, "Farid", answered_calls=2, recordings=0, missing=2, uploading=0,
-                    coverage=0.0, recording_badge="none",
-                    last_synced_at=NOW - timedelta(hours=24),
-                    last_call_at=NOW - timedelta(days=1), sync_badge="stale"),
+    assert (r.office_hours_now, r.today_slots) == (False, [])
+    assert [a.user_id for a in r.agents] == [p.asha.id, p.binu.id, p.chitra.id, p.esha.id, p.farid.id]
+    assert [_core(a) for a in r.agents] == [
+        ("Asha", 4, 3, 1, 1, 0.75, "low", NOW - timedelta(hours=30), NOW - timedelta(minutes=15),
+         "off_hours", False),
+        ("Binu", 5, 5, 0, 0, 1.0, "good", NOW - timedelta(hours=80), NOW - timedelta(days=4),
+         "off_hours", False),
+        ("Chitra", 0, 0, 0, 0, None, "no_calls", None, None, "never_synced", False),
+        ("Esha", 5, 4, 1, 0, 0.8, "good", NOW - timedelta(hours=1), NOW - timedelta(days=1),
+         "off_hours", False),
+        ("Farid", 2, 0, 2, 0, 0.0, "none", NOW - timedelta(hours=24), NOW - timedelta(days=1),
+         "off_hours", False),
     ]
+    assert all(a.offline_since is None for a in r.agents)  # never Offline off hours
     # Times come back in India time.
     assert all(a.last_synced_at.utcoffset() == timedelta(hours=5, minutes=30)
                for a in r.agents if a.last_synced_at)
@@ -131,8 +130,8 @@ def test_health_known_dataset(db, people):
 
 def test_health_narrower_window_keeps_sync_state(db, people):
     binu = {a.name: a for a in health_report(db, 3, now=NOW).agents}["Binu"]
-    assert (binu.answered_calls, binu.coverage, binu.recording_badge, binu.sync_badge) == (
-        0, None, "no_calls", "critical")
+    assert (binu.answered_calls, binu.coverage, binu.recording_badge, binu.status,
+            binu.last_synced_at) == (0, None, "no_calls", "off_hours", NOW - timedelta(hours=80))
 
 
 def test_health_date_range(db, people):
@@ -142,7 +141,7 @@ def test_health_date_range(db, people):
                      until=NOW - timedelta(days=1), agent_id=uuid.UUID(people.asha.id), now=NOW)
     [a] = r.agents
     assert (a.answered_calls, a.recordings, a.missing, a.uploading, a.coverage,
-            a.recording_badge, a.sync_badge) == (2, 2, 0, 0, 1.0, "good", "stale")
+            a.recording_badge, a.status) == (2, 2, 0, 0, 1.0, "good", "off_hours")
 
 
 def test_health_one_agent(db, people):
@@ -232,7 +231,7 @@ def test_health_last_sync_comes_from_the_active_device_only(db, make_agent):
         return h
 
     h = health()
-    assert (h.last_synced_at, h.sync_badge) == (None, "no_data")
+    assert (h.last_synced_at, h.status) == (None, "never_synced")
     assert (h.answered_calls, h.recordings) == (1, 1)  # the old phone's calls still count
 
     # The new phone's first call stands in until it sends a heartbeat...

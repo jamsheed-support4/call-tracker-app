@@ -30,6 +30,12 @@ services:
       SECRET_KEY: local-dev-secret-not-for-production
       # X-API-Key for /integrations/* (local only; set a real one on Render).
       INTEGRATION_API_KEY: local-dev-integration-key
+      # X-Internal-Job-Token for POST /internal/jobs/status-check (local only).
+      INTERNAL_JOB_TOKEN: local-dev-job-token
+      # The in-process 30-minute office-hours status check (app/scheduler.py).
+      STATUS_CHECK_ENABLED: "true"
+      # Office hours etc. use the defaults in app/core/config.py (OfficeSettings);
+      # override here, e.g. OFFLINE_AFTER_MINUTES: "15", LATEST_APP_VERSION: "1.3.1".
       # Recordings go to files in ./recordings (mounted below), not to S3.
       STORAGE_BACKEND: local
       LOCAL_STORAGE_DIR: /app/recordings

@@ -2,6 +2,7 @@ import type { IconType } from "react-icons";
 import {
   LiaAngleDownSolid,
   LiaAngleLeftSolid,
+  LiaBellSolid,
   LiaCalendarSolid,
   LiaCheckSolid,
   LiaCogSolid,
@@ -59,6 +60,7 @@ const ICONS = {
   copy: LiaCopySolid,
   regenerate: LiaRedoAltSolid,
   whatsapp: LiaWhatsapp,
+  bell: LiaBellSolid,
 } satisfies Record<string, IconType>;
 
 export type IconName = keyof typeof ICONS;

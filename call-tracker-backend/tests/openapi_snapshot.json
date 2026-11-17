@@ -7,6 +7,32 @@
             "title": "Answered Calls",
             "type": "integer"
           },
+          "app_active": {
+            "title": "App Active",
+            "type": "boolean"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "calls_after_hours_7d": {
+            "title": "Calls After Hours 7D",
+            "type": "integer"
+          },
+          "checks_today": {
+            "items": {
+              "$ref": "#/components/schemas/CheckPoint"
+            },
+            "title": "Checks Today",
+            "type": "array"
+          },
           "coverage": {
             "anyOf": [
               {
@@ -17,6 +43,13 @@
               }
             ],
             "title": "Coverage"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/HealthIssue"
+            },
+            "title": "Issues",
+            "type": "array"
           },
           "last_call_at": {
             "anyOf": [
@@ -50,6 +83,41 @@
             "title": "Name",
             "type": "string"
           },
+          "offline_count_7d": {
+            "title": "Offline Count 7D",
+            "type": "integer"
+          },
+          "offline_count_today": {
+            "title": "Offline Count Today",
+            "type": "integer"
+          },
+          "offline_minutes_today": {
+            "title": "Offline Minutes Today",
+            "type": "integer"
+          },
+          "offline_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offline Since"
+          },
+          "online_rate_7d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online Rate 7D"
+          },
           "recording_badge": {
             "title": "Recording Badge",
             "type": "string"
@@ -68,8 +136,14 @@
             "title": "Recordings",
             "type": "integer"
           },
-          "sync_badge": {
-            "title": "Sync Badge",
+          "status": {
+            "enum": [
+              "online",
+              "offline",
+              "off_hours",
+              "never_synced"
+            ],
+            "title": "Status",
             "type": "string"
           },
           "uploading": {
@@ -123,14 +197,24 @@
           "recording_badge",
           "last_synced_at",
           "last_call_at",
-          "sync_badge",
+          "status",
+          "offline_since",
+          "app_active",
+          "offline_count_today",
+          "offline_minutes_today",
+          "offline_count_7d",
+          "online_rate_7d",
+          "calls_after_hours_7d",
+          "checks_today",
           "whatsapp_answered_calls",
           "whatsapp_recordings",
           "whatsapp_missing",
           "whatsapp_uploading",
           "whatsapp_coverage",
           "whatsapp_recording_badge",
-          "recording_sources"
+          "recording_sources",
+          "app_version",
+          "issues"
         ],
         "title": "AgentHealth",
         "type": "object"
@@ -251,6 +335,125 @@
           "email"
         ],
         "title": "AgentUpdate",
+        "type": "object"
+      },
+      "AlertOut": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read At"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "agent_offline",
+              "agent_offline_long",
+              "frequent_offline",
+              "never_synced"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "agent_id",
+          "agent_name",
+          "type",
+          "severity",
+          "title",
+          "detail",
+          "created_at",
+          "resolved_at",
+          "read_at"
+        ],
+        "title": "AlertOut",
+        "type": "object"
+      },
+      "AlertPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AlertOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "unread"
+        ],
+        "title": "AlertPage",
         "type": "object"
       },
       "BatchIn": {
@@ -648,6 +851,30 @@
         "title": "ChannelTotals",
         "type": "object"
       },
+      "CheckPoint": {
+        "properties": {
+          "slot_at": {
+            "format": "date-time",
+            "title": "Slot At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "online",
+              "offline",
+              "never_synced"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot_at",
+          "status"
+        ],
+        "title": "CheckPoint",
+        "type": "object"
+      },
       "ConnectIn": {
         "properties": {
           "connect_code": {
@@ -762,6 +989,44 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HealthIssue": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "fix": {
+            "title": "Fix",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail",
+          "fix"
+        ],
+        "title": "HealthIssue",
+        "type": "object"
+      },
       "HealthReport": {
         "properties": {
           "agents": {
@@ -779,19 +1044,49 @@
             "format": "date-time",
             "title": "Generated At",
             "type": "string"
+          },
+          "office_hours_now": {
+            "title": "Office Hours Now",
+            "type": "boolean"
+          },
+          "offline_after_minutes": {
+            "title": "Offline After Minutes",
+            "type": "integer"
+          },
+          "today_slots": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "title": "Today Slots",
+            "type": "array"
           }
         },
         "required": [
           "days",
           "generated_at",
+          "office_hours_now",
+          "offline_after_minutes",
+          "today_slots",
           "agents"
         ],
         "title": "HealthReport",
         "type": "object"
       },
       "HeartbeatIn": {
-        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources is logged and ignored, never a 422.",
+        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources or app_version is logged and ignored, never a 422.",
         "properties": {
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
           "recording_sources": {
             "anyOf": [
               {
@@ -995,6 +1290,56 @@
           "page_size"
         ],
         "title": "IntegrationCallPage",
+        "type": "object"
+      },
+      "OfflineEpisodeOut": {
+        "properties": {
+          "detected_at": {
+            "format": "date-time",
+            "title": "Detected At",
+            "type": "string"
+          },
+          "duration_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Minutes"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "started_at",
+          "detected_at",
+          "ended_at",
+          "duration_minutes"
+        ],
+        "title": "OfflineEpisodeOut",
         "type": "object"
       },
       "PendingRecordingOut": {
@@ -1209,6 +1554,47 @@
         "title": "StatsSummary",
         "type": "object"
       },
+      "StatusHistory": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/CheckPoint"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/OfflineEpisodeOut"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "start",
+          "end",
+          "episodes",
+          "checks"
+        ],
+        "title": "StatusHistory",
+        "type": "object"
+      },
       "TopCaller": {
         "properties": {
           "call_count": {
@@ -1230,6 +1616,19 @@
           "call_count"
         ],
         "title": "TopCaller",
+        "type": "object"
+      },
+      "UnreadCount": {
+        "properties": {
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread"
+        ],
+        "title": "UnreadCount",
         "type": "object"
       },
       "ValidationError": {
@@ -1276,7 +1675,7 @@
     "securitySchemes": {
       "APIKeyHeader": {
         "in": "header",
-        "name": "X-API-Key",
+        "name": "X-Internal-Job-Token",
         "type": "apiKey"
       },
       "OAuth2PasswordBearer": {
@@ -1520,6 +1919,301 @@
           }
         ],
         "summary": "Regenerate Connect Code"
+      }
+    },
+    "/admin/agents/{agent_id}/status-history": {
+      "get": {
+        "operationId": "status_history_admin_agents__agent_id__status_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Status History"
+      }
+    },
+    "/admin/alerts": {
+      "get": {
+        "description": "Newest first. from/to filter when the alert was created; naive = India time.",
+        "operationId": "list_alerts_admin_alerts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "resolved",
+                "all"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Alerts"
+      }
+    },
+    "/admin/alerts/read-all": {
+      "post": {
+        "operationId": "read_all_admin_alerts_read_all_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read All"
+      }
+    },
+    "/admin/alerts/unread-count": {
+      "get": {
+        "operationId": "unread_count_admin_alerts_unread_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Unread Count"
+      }
+    },
+    "/admin/alerts/{alert_id}/read": {
+      "post": {
+        "operationId": "read_one_admin_alerts__alert_id__read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Alert Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read One"
       }
     },
     "/admin/calls": {
@@ -2639,6 +3333,28 @@
         "tags": [
           "integrations"
         ]
+      }
+    },
+    "/internal/jobs/status-check": {
+      "post": {
+        "description": "Inside office hours: record the current slot for every active agent.\nAfter office hours: close the finished office day's open offline episodes\nand alerts if that hasn't happened yet (see status_check_service.run_job).\nstatus: ran / already_recorded / end_of_day_closed / outside_office_hours\n(nothing to do) / locked (another run is in progress).",
+        "operationId": "status_check_internal_jobs_status_check_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Status Check"
       }
     },
     "/recordings/pending": {

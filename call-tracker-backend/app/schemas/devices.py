@@ -52,9 +52,25 @@ class ConnectIn(BaseModel):
     device: Optional[DeviceIn] = None
 
 
+MAX_APP_VERSION_LENGTH = 32
+
+
+def _lenient_app_version(value: Any) -> Optional[str]:
+    """The app's versionName ("1.3.1"), trimmed, or None (= not reported: the
+    stored value is kept) when missing or invalid. Logged, never rejected."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_APP_VERSION_LENGTH:
+        logging.warning("Ignoring invalid app_version %r", value)
+        return None
+    return value.strip()
+
+
 class HeartbeatIn(BaseModel):
     """Optional body of /sync/heartbeat (old app versions send none). An
-    invalid recording_sources is logged and ignored, never a 422."""
+    invalid recording_sources or app_version is logged and ignored, never a 422."""
     recording_sources: Optional[RecordingSources] = None
+    app_version: Optional[str] = None  # the app's versionName, e.g. "1.3.1"
 
     _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)
+    _version_lenient = field_validator("app_version", mode="before")(_lenient_app_version)

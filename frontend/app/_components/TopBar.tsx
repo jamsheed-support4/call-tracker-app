@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import { clearToken } from "@/lib/api";
+import AlertsBell from "./AlertsBell";
 import ChangePasswordButton from "./ChangePasswordButton";
 import Icon from "./Icon";
 import ThemeToggle from "./ThemeToggle";
@@ -22,6 +23,7 @@ export default function TopBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-[6px]">
+        <AlertsBell />
         <ThemeToggle />
         <ChangePasswordButton />
         <button

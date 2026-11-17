@@ -33,6 +33,11 @@ if not _test_url:
 # app's settings can only ever see the test database.
 os.environ["DATABASE_URL"] = _test_url
 os.environ["SECRET_KEY"] = "test-secret-key"
+# Tests drive the status check themselves (never the in-process scheduler).
+os.environ["STATUS_CHECK_ENABLED"] = "false"
+os.environ["INTERNAL_JOB_TOKEN"] = "test-job-token"
+for _name in ("OFFICE_HOURS", "TIMEZONE", "OFFLINE_AFTER_MINUTES", "LATEST_APP_VERSION"):
+    os.environ.pop(_name, None)  # the defaults, whatever the shell has
 
 from app.core.config import normalize_database_url  # noqa: E402
 
@@ -98,7 +103,9 @@ PASSWORD = "correct-horse-1"
 
 def _wipe_db():
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE recordings, calls, devices, users CASCADE"))
+        conn.execute(text(
+            "TRUNCATE alerts, agent_offline_episodes, agent_status_checks, "
+            "recordings, calls, devices, users CASCADE"))
 
 
 def _reset_rate_limit():
@@ -145,6 +152,34 @@ class FakeStorage(StorageBackend):
 
     def exists(self, key):
         return key in self.files
+
+
+@pytest.fixture(autouse=True)
+def frozen_clock():
+    """app.core.clock, frozen per test: frozen_clock(datetime) sets "now" for
+    office hours, status, the status check and alerts. Unfrozen = real time."""
+    from app.core import clock
+
+    def freeze(at):
+        clock.freeze(at)
+        return at
+
+    yield freeze
+    clock.unfreeze()
+
+
+@pytest.fixture
+def office_settings(monkeypatch):
+    """office_settings(**overrides) swaps config.office_settings for one test,
+    e.g. office_settings(offline_after_minutes=15)."""
+    from app.core import config
+
+    def apply(**overrides):
+        settings = config.OfficeSettings(**overrides)
+        monkeypatch.setattr(config, "office_settings", settings)
+        return settings
+
+    return apply
 
 
 @pytest.fixture(autouse=True)

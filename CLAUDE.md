@@ -52,8 +52,10 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Current head: `0003_calls_phone_normalized`
-  (deployed 12 Nov 2026).
+  applies it to production. Head on `main`: `0004_calls_channel`;
+  `0005_agent_status_and_alerts` (new tables `agent_status_checks`,
+  `agent_offline_episodes`, `alerts`) is on branch
+  `feature/health-office-hours` and applies when that branch is merged.
 
 ## How key things work (don't reinvent these)
 
@@ -106,6 +108,37 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   signed `?token=` instead of the key. The local dev key is
   `local-dev-integration-key`.
 
+- **Office hours & agent status:** `OFFICE_HOURS` (per-day JSON, Asia/Kolkata,
+  Mon–Fri 09:45–18:00, Sat 09:45–15:30, Sun off), `TIMEZONE`,
+  `OFFLINE_AFTER_MINUTES` (30) in `OfficeSettings` (`app/core/config.py`),
+  validated at startup. `app/core/office_hours.py` is the only helper
+  (`is_office_time`, `office_window`, `check_slots`; windows are [start, end)),
+  and `app/core/clock.py` the only "now" (tests freeze it). "Last seen" = the
+  active device's `last_synced_at`, stamped by `/sync/heartbeat`,
+  `/calls/batch` and `/recordings/upload`. `/admin/health` computes status
+  live: online / offline inside office hours, `off_hours` outside (never a
+  problem), `never_synced`; plus per-agent `issues` (`app/services/health_issues.py`).
+  **Office hours never block sync**: the sync endpoints accept data 24/7.
+- **Status check & alerts:** APScheduler (`app/scheduler.py`, started in the
+  FastAPI lifespan when `STATUS_CHECK_ENABLED`) runs
+  `status_check_service.run_status_check` on every office-hours 30-minute slot
+  and `run_end_of_day` at each office day's end, under a Postgres advisory
+  lock; unique (agent_id, slot_at) stops duplicates. It opens/closes offline
+  episodes and creates alerts only through `alert_service.create_alert` →
+  `notify()` (in-dashboard only; plug email/WhatsApp in there). No alerts off
+  hours; at most one open alert per agent and type. Thresholds:
+  `ALERT_LONG_OFFLINE_MINUTES`, `ALERT_FREQUENT_OFFLINE_COUNT`.
+  `POST /internal/jobs/status-check` (header `X-Internal-Job-Token` =
+  `INTERNAL_JOB_TOKEN`; unset = 503) runs it for an external cron: in office
+  hours it records the slot (a 200 no-op if already recorded); after office
+  hours it runs the end-of-day close if anything from a finished office day is
+  still open (`end_of_day_closed`), else does nothing (`outside_office_hours`).
+  Cron (Asia/Kolkata): `15,45 9-17 * * 1-6`, `0 18 * * 1-5`, `30 15 * * 6`.
+  Local token:
+  `local-dev-job-token`. Admin API: `/admin/alerts*`,
+  `/admin/agents/{id}/status-history`. `LATEST_APP_VERSION` drives the
+  `app_outdated` issue (heartbeat now accepts `app_version`).
+
 ## Guardrails — do NOT change unless the task explicitly asks
 
 - The `/auth/login` logic, password hashing, and the `is_active` revocation
@@ -155,11 +188,14 @@ that way.
   "unrestricted"), consent + data-retention policy before real rollout.
 - Phase 2 features: call transcription (Groq/Whisper) + AI summaries
   (Gemini Flash).
-- WhatsApp health flags: add `last_whatsapp_call_at` (and a last WhatsApp
-  recording time) to `/admin/health`. The dashboard health page currently
-  derives its 7-day "no WhatsApp call / no WhatsApp recording" flags from one
-  `/admin/calls?channel=whatsapp` query per phone with WhatsApp tracking or
-  recording on.
+- WhatsApp health flags: the 7-day "no WhatsApp call / no WhatsApp recording"
+  checks are now backend issues on `/admin/health` (no per-phone queries);
+  `last_whatsapp_call_at` itself is still not returned.
+- Android app: send `app_version` (versionName) in `/sync/heartbeat` so the
+  `app_outdated` issue works, and set `LATEST_APP_VERSION` on Render. The
+  15-minute WorkManager heartbeat is what makes the 30-minute Offline rule
+  work; Doze / OEM battery savers can delay it, so phones need battery
+  "Unrestricted".
 - WhatsApp recordings: have the backend (or the app) mark recordings
   `not_found` when Cube never produced one. Today they stay `pending`, so the
   dashboard's `RecordingCell` shows "—" (no recording) for WhatsApp calls

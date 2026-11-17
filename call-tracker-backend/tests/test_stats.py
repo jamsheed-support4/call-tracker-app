@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import models
-from app.services.health_service import recording_badge, sync_badge
+from app.services.health_service import recording_badge
 from app.core.constants import IST
 from app.db.session import SessionLocal
 from app.services import stats_service
@@ -25,8 +25,17 @@ NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0}
 NO_WHATSAPP_HEALTH = {
     "whatsapp_answered_calls": 0, "whatsapp_recordings": 0, "whatsapp_missing": 0,
     "whatsapp_uploading": 0, "whatsapp_coverage": None, "whatsapp_recording_badge": "no_calls",
-    "recording_sources": None,
+    "recording_sources": None, "app_version": None,
 }
+# New-style fields checked separately (status, offline stats, issues).
+STATUS_FIELDS = ("status", "offline_since", "app_active", "offline_count_today",
+                 "offline_minutes_today", "offline_count_7d", "online_rate_7d",
+                 "calls_after_hours_7d", "checks_today", "issues")
+
+
+def split_status(a: dict) -> dict:
+    """Pop the status fields off an /admin/health agent and return them."""
+    return {k: a.pop(k) for k in STATUS_FIELDS}
 
 
 def phone_only(rows):
@@ -307,8 +316,8 @@ def set_heartbeat(device_id, when):
     db.close()
 
 
-def test_health_known_dataset(api, admin, new_agent, make_user):
-    now = datetime.now(timezone.utc)
+def test_health_known_dataset(api, admin, new_agent, make_user, frozen_clock):
+    now = frozen_clock(datetime(2026, 11, 16, 12, 0, tzinfo=IST))  # a Monday, office hours
     old = now - timedelta(hours=2)  # received long enough ago to count as missing
 
     # Asha: 4 answered (3 uploaded), 1 still uploading, plus calls that never count.
@@ -353,11 +362,13 @@ def test_health_known_dataset(api, admin, new_agent, make_user):
     set_heartbeat(farid.device_id, now - timedelta(hours=24))  # exactly 24h: stale
 
     body = get(api, admin, "/admin/health")
-    assert set(body) == {"days", "generated_at", "agents"}
-    assert body["days"] == 7
+    assert set(body) == {"days", "generated_at", "office_hours_now", "offline_after_minutes",
+                         "today_slots", "agents"}
+    assert (body["days"], body["office_hours_now"], body["offline_after_minutes"]) == (7, True, 30)
+    assert len(body["today_slots"]) == 17
     gen = datetime.fromisoformat(body["generated_at"])
     assert gen.utcoffset() == timedelta(hours=5, minutes=30)
-    assert now <= gen <= datetime.now(timezone.utc)
+    assert gen == now
 
     agents = {a["name"]: a for a in body["agents"]}
     assert [a["name"] for a in body["agents"]] == ["Asha", "Binu", "Chitra", "Esha", "Farid"]
@@ -366,39 +377,49 @@ def test_health_known_dataset(api, admin, new_agent, make_user):
         return {k: datetime.fromisoformat(a.pop(k)) if a[k] else a.pop(k)
                 for k in ("last_synced_at", "last_call_at")}
 
+    st = {name: split_status(x) for name, x in agents.items()}
+    assert {n: x["status"] for n, x in st.items()} == {
+        "Asha": "offline", "Binu": "offline", "Chitra": "never_synced", "Esha": "offline",
+        "Farid": "offline"}
+    assert datetime.fromisoformat(st["Asha"]["offline_since"]) == now - timedelta(hours=30)
+    assert st["Chitra"]["offline_since"] is None
+    assert [i["code"] for i in st["Chitra"]["issues"]] == ["never_synced"]
+    assert st["Asha"]["issues"][0]["title"] == "Offline for 1 day"
+    assert st["Esha"]["issues"][0]["title"] == "Offline for 1 h"
+
     a = agents["Asha"]
     assert times(a) == {"last_synced_at": now - timedelta(hours=30), "last_call_at": asha_last_call}
     assert a == {"user_id": asha.id, "name": "Asha", "answered_calls": 4, "recordings": 3,
                  "missing": 1, "uploading": 1, "coverage": 0.75, "recording_badge": "low",
-                 "sync_badge": "stale", **NO_WHATSAPP_HEALTH}
+                 **NO_WHATSAPP_HEALTH}
 
     b = agents["Binu"]
     assert times(b) == {"last_synced_at": binu_seen, "last_call_at": binu_last_call}
     assert b == {"user_id": binu.id, "name": "Binu", "answered_calls": 5, "recordings": 5,
                  "missing": 0, "uploading": 0, "coverage": 1.0, "recording_badge": "good",
-                 "sync_badge": "critical", **NO_WHATSAPP_HEALTH}
+                 **NO_WHATSAPP_HEALTH}
 
     assert agents["Chitra"] == {
         "user_id": agents["Chitra"]["user_id"], "name": "Chitra", "answered_calls": 0,
         "recordings": 0, "missing": 0, "uploading": 0, "coverage": None,
         "recording_badge": "no_calls", "last_synced_at": None, "last_call_at": None,
-        "sync_badge": "no_data", **NO_WHATSAPP_HEALTH,
+        **NO_WHATSAPP_HEALTH,
     }
 
     e = agents["Esha"]
     assert (e["answered_calls"], e["recordings"], e["missing"], e["coverage"],
-            e["recording_badge"], e["sync_badge"]) == (5, 4, 1, 0.8, "good", "active")
+            e["recording_badge"]) == (5, 4, 1, 0.8, "good")
 
     f = agents["Farid"]
     assert (f["answered_calls"], f["recordings"], f["missing"], f["coverage"],
-            f["recording_badge"], f["sync_badge"]) == (2, 0, 2, 0.0, "none", "stale")
+            f["recording_badge"]) == (2, 0, 2, 0.0, "none")
 
     # A narrower window drops Binu's calls (4 days old) but keeps his sync state.
     body = get(api, admin, "/admin/health", days=3)
     b = {x["name"]: x for x in body["agents"]}["Binu"]
     assert body["days"] == 3
-    assert (b["answered_calls"], b["coverage"], b["recording_badge"], b["sync_badge"]) == (
-        0, None, "no_calls", "critical")
+    assert (b["answered_calls"], b["coverage"], b["recording_badge"], b["status"]) == (
+        0, None, "no_calls", "offline")
 
 
 def test_health_heartbeat_beats_call_time(api, admin, new_agent):
@@ -408,7 +429,7 @@ def test_health_heartbeat_beats_call_time(api, admin, new_agent):
     set_heartbeat(a.device_id, now - timedelta(hours=100))
     [row] = get(api, admin, "/admin/health")["agents"]
     # A heartbeat, even an old one, is preferred over a newer call.
-    assert row["sync_badge"] == "critical"
+    assert datetime.fromisoformat(row["last_synced_at"]) == now - timedelta(hours=100)
 
 
 def test_health_empty(api, admin):
@@ -426,18 +447,6 @@ def test_health_days_bounds_are_422(api, admin, days):
 ])
 def test_recording_badge(answered, recordings, badge):
     assert recording_badge(answered, recordings) == badge
-
-
-@pytest.mark.parametrize("age,badge", [
-    (None, "no_data"),
-    (timedelta(hours=23, minutes=59), "active"),
-    (timedelta(hours=24), "stale"),
-    (timedelta(hours=72), "stale"),
-    (timedelta(hours=72, seconds=1), "critical"),
-])
-def test_sync_badge(age, badge):
-    now = datetime.now(timezone.utc)
-    assert sync_badge(None if age is None else now - age, now) == badge
 
 
 # ---------- WhatsApp calls in stats and health ----------
@@ -491,7 +500,7 @@ def test_health_coverage_split_by_channel(api, admin, new_agent):
             h["whatsapp_uploading"], h["whatsapp_coverage"], h["whatsapp_recording_badge"]) == (
         2, 1, 1, 1, 0.5, "low")
     assert h["recording_sources"] == {**sources, "whatsapp_notifications_suspect": None}  # not reported
-    assert h["sync_badge"] == "active"
+    assert h["app_active"] is True and h["status"] in ("online", "off_hours")  # just sent a heartbeat
 
 
 def test_health_reports_sources_of_the_active_phone_only(api, admin, new_agent):
