@@ -122,6 +122,7 @@ def close_episode(db: Session, episode: models.AgentOfflineEpisode, ended_at: da
         ended_at = min(ended_at, window[1])
     episode.ended_at = max(ended_at, episode.started_at)
     episode.duration_minutes = episode_minutes(episode, episode.ended_at)
+    db.flush()  # sessions don't autoflush: later queries must see it closed
     alert_service.resolve_alerts(db, episode.agent_id, alert_service.OFFLINE_TYPES, ended_at)
 
 
@@ -171,6 +172,7 @@ def close_finished_days(db: Session, now: datetime) -> int:
         day_end = window[1] if window else alert.created_at
         if day_end <= now:
             alert.resolved_at = day_end
+    db.flush()
     return closed
 
 

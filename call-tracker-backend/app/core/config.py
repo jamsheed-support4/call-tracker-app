@@ -98,7 +98,10 @@ def _parse_hhmm(value: str) -> time:
     hh, sep, mm = value.strip().partition(":")
     if not sep or len(hh) != 2 or len(mm) != 2 or not (hh + mm).isdigit():
         raise ValueError(f"{value!r} is not HH:MM")
-    return time(int(hh), int(mm))  # raises for 24:00, 09:60 ...
+    try:
+        return time(int(hh), int(mm))
+    except ValueError as e:  # 24:00, 09:60 ...
+        raise ValueError(f"{value!r} is not a valid HH:MM time") from e
 
 
 @lru_cache(maxsize=16)  # parsed on every office-hours lookup; the result is never mutated
