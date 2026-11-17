@@ -146,7 +146,8 @@ export function RightNowSkeleton() {
 
 // ---------- "Needs attention" ----------
 
-const GRID = "grid grid-cols-1 gap-[16px] min-[900px]:grid-cols-[repeat(auto-fill,minmax(250px,1fr))]";
+// minmax(0, …) and min-w-0 so a long name truncates instead of widening its column.
+const GRID = "grid grid-cols-[minmax(0,1fr)] gap-[16px] min-[900px]:grid-cols-[repeat(auto-fill,minmax(250px,1fr))]";
 
 function SectionTitle() {
   return (
@@ -163,7 +164,7 @@ function AttentionCard({ agent: a, now, onOpen }: { agent: AgentHealth; now: num
   const top = topIssue(a.issues)!;
   const more = a.issues.length - 1;
   return (
-    <Card variant="tile" className="flex flex-col gap-[12px] p-[16px]">
+    <Card variant="tile" className="flex min-w-0 flex-col gap-[12px] p-[16px]">
       <div className="flex min-w-0 items-center gap-[10px]">
         <Avatar agent={a} />
         <div className="min-w-0">
@@ -215,7 +216,7 @@ export function AttentionSection({
       ) : (
         <ul className={GRID}>
           {list.map((a) => (
-            <li key={a.user_id} className="grid">
+            <li key={a.user_id} className="grid min-w-0">
               <AttentionCard agent={a} now={now} onOpen={() => onOpen(a.user_id)} />
             </li>
           ))}

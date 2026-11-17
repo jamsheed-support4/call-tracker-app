@@ -78,7 +78,7 @@ export function statusDetail(a: AgentHealth, now: number): { text: string; title
       if (!seen) return { text: "not seen yet" };
       return { text: a.app_active ? `App active · seen ${seen}` : `Last seen ${seen}`, title: istFull(a.last_synced_at!) };
     case "never_synced":
-      return { text: "phone hasn't synced yet" };
+      return { text: "no data yet" };
   }
 }
 

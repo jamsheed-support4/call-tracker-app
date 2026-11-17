@@ -260,7 +260,7 @@ export function AgentsList({
                         <Td>
                           <div className="flex min-w-0 flex-col items-start gap-[4px]">
                             <StatusPill status={a.status} />
-                            <span className={`max-w-full truncate text-small ${a.status === "online" ? "text-muted" : STATUS_TEXT[a.status]}`} title={d.title}>
+                            <span className={`text-small ${a.status === "online" ? "text-muted" : STATUS_TEXT[a.status]}`} title={d.title}>
                               {d.text}
                             </span>
                           </div>
