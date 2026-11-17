@@ -329,10 +329,11 @@ def test_upload_for_call_on_old_row_still_works(api, repaired, fake_storage):
 
 def test_heartbeat_after_repair_stamps_only_the_new_device(api, repaired):
     r = repaired
+    old_stamp = device_row(r.old_id).last_synced_at  # from its own batch, while it was active
     res = api.post("/sync/heartbeat", headers=r.new)
     assert res.json()["status"] == "ok"
     assert device_row(r.new_id).last_synced_at is not None
-    assert device_row(r.old_id).last_synced_at is None
+    assert device_row(r.old_id).last_synced_at == old_stamp
 
 
 # ---------- /devices/register ----------

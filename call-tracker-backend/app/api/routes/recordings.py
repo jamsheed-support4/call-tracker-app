@@ -9,7 +9,7 @@ from app import models
 from app.api.deps import get_current_user, get_db, require_admin
 from app.core.constants import whatsapp_client_call_id
 from app.schemas.recordings import PendingRecordingOut
-from app.services import recording_service
+from app.services import device_service, recording_service
 from app.services.errors import Forbidden, NotFound, ServiceError, TooLarge, Unavailable, ValidationFailed
 
 router = APIRouter()
@@ -45,8 +45,12 @@ def upload_recording(
             db, user.id, device_id, client_call_id,
             file.file, file.filename, file.content_type,
         )
+    except TooLarge as e:
+        device_service.mark_seen(db, user)  # the phone is alive, the file just too big
+        raise HTTPException(status_code=413, detail=e.message) from e
     except ServiceError as e:
         raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
+    device_service.mark_seen(db, user)  # an upload counts as "last seen", like a heartbeat
     return {"status": "uploaded", "size_bytes": result.size_bytes}
 
 

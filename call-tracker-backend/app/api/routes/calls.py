@@ -37,6 +37,7 @@ def receive_calls(
         ) from e
     except ServiceError as e:
         raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
+    device_service.mark_seen(db, user)  # a batch counts as "last seen", like a heartbeat
     return {
         "received": result.received,
         "need_recording": result.need_recording,
@@ -47,7 +48,8 @@ def receive_calls(
 
 # Heartbeat: the app pings this so "last synced" reflects a live phone even when
 # there are no new calls. Separate from /calls/batch; touches only the caller's active device.
-# The body is optional (old app versions send none); newer apps report recording_sources.
+# The body is optional (old app versions send none); newer apps report
+# recording_sources and app_version. Accepted 24/7: office hours never block sync.
 @router.post("/sync/heartbeat")
 def sync_heartbeat(
     body: Optional[HeartbeatIn] = Body(default=None),
@@ -55,7 +57,8 @@ def sync_heartbeat(
     user: models.User = Depends(get_current_user),
 ):
     sources = body.recording_sources.stored() if body and body.recording_sources else None
-    synced_at = device_service.record_heartbeat(db, user, recording_sources=sources)
+    synced_at = device_service.record_heartbeat(
+        db, user, recording_sources=sources, app_version=body.app_version if body else None)
     if synced_at is None:  # no registered device yet — nothing to record
         return {"status": "no_device", "synced_at": None}
     return {"status": "ok", "synced_at": synced_at.astimezone(IST)}
