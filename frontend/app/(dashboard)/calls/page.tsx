@@ -2,7 +2,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { Suspense, useEffect, useState } from "react";
-import { getCalls, exportCalls, getAgents, ensureSession, isUnauthorized, type Call, type Agent } from "@/lib/api";
+import { getCalls, exportCalls, getAgents, ensureSession, isUnauthorized, type Call, type Agent, type Outcome } from "@/lib/api";
 import CallContact from "@/app/_components/CallContact";
 import RecordingCell from "@/app/_components/RecordingCell";
 import Card from "@/app/_components/Card";
@@ -16,14 +16,23 @@ import Pagination from "@/app/_components/Pagination";
 import SegmentedControl, { type Segment } from "@/app/_components/SegmentedControl";
 import { TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows } from "@/app/_components/TableState";
-import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
+import { formatCallDuration, formatCount, formatTime, isUnanswered } from "@/app/_components/format";
 import { istMonthStart, istToday, istWeekStart } from "@/app/_components/dates";
-const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
+// "unanswered" isn't a direction: it's the backend's derived outcome (outgoing
+// with 0 s), so that tab filters by outcome instead (see tabFilter).
+const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "unanswered", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
   value: d,
   label: d === "all" ? "All" : d[0].toUpperCase() + d.slice(1),
 }));
 const TABLE_COLUMNS = 6;
+
+// The query params for the selected tab.
+function tabFilter(tab: string): { direction?: string; outcome?: Outcome } {
+  if (tab === "all") return {};
+  if (tab === "unanswered") return { outcome: "unanswered" };
+  return { direction: tab };
+}
 const PAGE_SIZE = 50;
 type QuickRange = "today" | "week" | "month" | null;
 
@@ -102,7 +111,7 @@ function CallLog() {
 
   // The same filter values the table query below sends, for the CSV export.
   const filterParams = {
-    direction: direction === "all" ? undefined : direction,
+    ...tabFilter(direction),
     user_id: agentId === "all" ? undefined : agentId,
     search: search || undefined,
     start_date: fromDate ? `${fromDate}T00:00:00+05:30` : undefined,
@@ -194,7 +203,7 @@ function CallLog() {
     setLoading(true);
     setError(null);
     getCalls({
-      direction: direction === "all" ? undefined : direction,
+      ...tabFilter(direction),
       user_id: agentId === "all" ? undefined : agentId,
       search: search || undefined,
       start_date: fromDate ? `${fromDate}T00:00:00+05:30` : undefined,
@@ -371,7 +380,7 @@ function CallLog() {
                       </Td>
                       <Td className="text-muted">{c.agent_name || "—"}</Td>
                       <Td>
-                        <DirectionBadge direction={c.direction} channel={c.channel} />
+                        <DirectionBadge direction={c.direction} channel={c.channel} unanswered={isUnanswered(c)} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
                       <Td className="text-muted">{formatCallDuration(c)}</Td>

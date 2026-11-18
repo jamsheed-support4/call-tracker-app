@@ -108,6 +108,7 @@ def test_call_shape(api, key, agent, fake_storage):
             "phone": "+919876543210",
             "phone_raw": "09876543210",
             "type": "outgoing",
+            "outcome": "outgoing",
             "started_at": "2026-11-09T10:15:00+05:30",
             "duration_sec": 245,
             "has_recording": True,

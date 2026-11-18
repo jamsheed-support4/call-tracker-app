@@ -738,6 +738,12 @@
             "title": "Id",
             "type": "string"
           },
+          "outcome": {
+            "description": "'unanswered' for an outgoing call with 0 s, otherwise the direction\n(trimmed, lower-case). Derived, never stored; direction is unchanged.",
+            "readOnly": true,
+            "title": "Outcome",
+            "type": "string"
+          },
           "phone_number": {
             "anyOf": [
               {
@@ -784,7 +790,8 @@
           "direction",
           "started_at",
           "duration_sec",
-          "recording_status"
+          "recording_status",
+          "outcome"
         ],
         "title": "CallOut",
         "type": "object"
@@ -841,12 +848,17 @@
           "total_minutes": {
             "title": "Total Minutes",
             "type": "number"
+          },
+          "unanswered_calls": {
+            "title": "Unanswered Calls",
+            "type": "integer"
           }
         },
         "required": [
           "total_calls",
           "total_minutes",
-          "missed_calls"
+          "missed_calls",
+          "unanswered_calls"
         ],
         "title": "ChannelTotals",
         "type": "object"
@@ -1218,6 +1230,10 @@
             "title": "Id",
             "type": "string"
           },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
           "phone": {
             "anyOf": [
               {
@@ -1263,6 +1279,7 @@
           "phone",
           "phone_raw",
           "type",
+          "outcome",
           "started_at",
           "duration_sec",
           "has_recording",
@@ -1571,6 +1588,10 @@
           "total_calls": {
             "title": "Total Calls",
             "type": "integer"
+          },
+          "unanswered_calls": {
+            "title": "Unanswered Calls",
+            "type": "integer"
           }
         },
         "required": [
@@ -1579,6 +1600,7 @@
           "avg_duration_seconds",
           "missed_calls",
           "missed_call_rate",
+          "unanswered_calls",
           "by_channel",
           "daily_counts"
         ],
@@ -2355,6 +2377,23 @@
           },
           {
             "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "unanswered",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Outcome"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -2543,6 +2582,23 @@
                 }
               ],
               "title": "Channel"
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "unanswered",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Outcome"
             }
           }
         ],

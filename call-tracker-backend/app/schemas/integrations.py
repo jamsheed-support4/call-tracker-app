@@ -5,7 +5,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 from app import models
-from app.core.constants import IST, normalize_direction
+from app.core.constants import IST, call_outcome, normalize_direction
 from app.services.integration_service import IntegrationCall
 
 
@@ -33,6 +33,7 @@ class IntegrationCallOut(BaseModel):
     phone: Optional[str]          # E.164; null when the number isn't valid
     phone_raw: Optional[str]      # as the phone's call log had it
     type: str                     # incoming / outgoing / missed / rejected / unknown (or what the phone sent)
+    outcome: str                  # 'unanswered' for outgoing with 0 s, otherwise the same as type
     started_at: Optional[datetime]  # ISO 8601 with offset, India time (+05:30)
     duration_sec: int
     has_recording: bool
@@ -48,6 +49,7 @@ class IntegrationCallOut(BaseModel):
             phone=c.phone_normalized,
             phone_raw=c.phone_number,
             type=normalize_direction(c.direction),
+            outcome=call_outcome(c.direction, c.duration_sec),
             started_at=c.started_at.astimezone(IST) if c.started_at else None,
             duration_sec=c.duration_sec or 0,
             has_recording=found.has_recording,

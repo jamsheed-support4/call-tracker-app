@@ -8,7 +8,8 @@ const CHANNELS: { channel: Channel; label: string; icon: "calls" | "whatsapp"; t
   { channel: "whatsapp", label: "WhatsApp", icon: "whatsapp", tint: "bg-success-tint text-success-ink" },
 ];
 
-// Calls, talk time and missed calls for phone and WhatsApp side by side.
+// Calls, talk time, missed and unanswered (outgoing, 0 s) calls for phone and
+// WhatsApp side by side.
 // Renders nothing for a backend that doesn't split by channel yet.
 export default function ChannelStats({ byChannel }: { byChannel?: ByChannel }) {
   if (!byChannel) return null;
@@ -26,10 +27,15 @@ export default function ChannelStats({ byChannel }: { byChannel?: ByChannel }) {
                 </span>
                 <span className="text-body font-bold text-ink">{label}</span>
               </div>
-              <dl className="grid grid-cols-3 gap-[12px]">
+              <dl className="grid grid-cols-2 gap-[12px] lg:grid-cols-4">
                 <Figure label="Calls" value={formatCount(t.total_calls)} />
                 <Figure label="Talk time" value={`${formatCount(Math.round(t.total_minutes))} min`} />
                 <Figure label="Missed" value={formatCount(t.missed_calls)} />
+                {/* Absent from an older backend: a dash, not a misleading 0. */}
+                <Figure
+                  label="Unanswered"
+                  value={t.unanswered_calls === undefined ? "—" : formatCount(t.unanswered_calls)}
+                />
               </dl>
             </section>
           );

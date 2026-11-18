@@ -34,6 +34,8 @@ def list_calls(
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     channel: Optional[Literal["phone", "whatsapp"]] = None,
+    # Derived from direction + duration: 'unanswered' = outgoing with 0 s.
+    outcome: Optional[Literal["unanswered"]] = None,
     limit: int = Query(default=call_service.DEFAULT_PAGE_SIZE, ge=1, le=call_service.MAX_PAGE_SIZE),
     offset: int = Query(default=0, ge=0),
     sort_by: Optional[str] = None,
@@ -41,7 +43,7 @@ def list_calls(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel, outcome)
     try:
         rows, total = call_service.list_calls(
             db, filters, limit=limit, offset=offset, sort_by=sort_by, sort_dir=sort_dir,
@@ -66,10 +68,12 @@ def export_calls(
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     channel: Optional[Literal["phone", "whatsapp"]] = None,
+    # Derived from direction + duration: 'unanswered' = outgoing with 0 s.
+    outcome: Optional[Literal["unanswered"]] = None,
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel, outcome)
     try:
         if call_service.count_calls(db, filters) == 0:
             return Response(status_code=204)  # nothing to export; the dashboard says so

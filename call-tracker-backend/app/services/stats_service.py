@@ -25,7 +25,9 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Query, Session
 
 from app import models
-from app.core.constants import CHANNEL_WHATSAPP, CHANNELS, IST, as_ist, is_missed_sql, talk_seconds_sql
+from app.core.constants import (
+    CHANNEL_WHATSAPP, CHANNELS, IST, as_ist, is_missed_sql, is_unanswered_sql, talk_seconds_sql,
+)
 from app.services import missed_callbacks
 from app.services.errors import ValidationFailed
 
@@ -79,11 +81,12 @@ class ChannelTotals:
     total_calls: int = 0
     total_minutes: float = 0.0   # talk time; missed/rejected/blocked add 0
     missed_calls: int = 0        # missed or rejected
+    unanswered_calls: int = 0    # outgoing with 0 s (is_unanswered); still in total_calls
 
 
 def _channel_rows(q: Query, *group_by) -> Query:
     """q (selecting from calls) with, per group_by + channel: calls, talk
-    seconds and missed calls."""
+    seconds, missed calls and unanswered calls."""
     Call = models.Call
     talk = talk_seconds_sql(Call.direction, Call.duration_sec)
     return q.add_columns(
@@ -91,6 +94,7 @@ def _channel_rows(q: Query, *group_by) -> Query:
         func.count(Call.id).label("calls"),
         func.coalesce(func.sum(talk), 0).label("seconds"),
         func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
+        func.count(Call.id).filter(is_unanswered_sql(Call.direction, Call.duration_sec)).label("unanswered"),
     ).group_by(*group_by, Call.channel)
 
 
@@ -104,6 +108,7 @@ def _by_channel(rows) -> dict[str, ChannelTotals]:
             total_calls=sum(r.calls for r in mine),
             total_minutes=round(sum(r.seconds for r in mine) / 60, 1),
             missed_calls=sum(r.missed for r in mine),
+            unanswered_calls=sum(r.unanswered for r in mine),
         )
     return out
 
@@ -118,10 +123,10 @@ def agent_totals(
     agent_id: Optional[uuid.UUID] = None,
     now: Optional[datetime] = None,
 ) -> list[dict]:
-    """Calls and talk time per agent (only agents with calls in range), in
-    total and by_channel ({"phone": ..., "whatsapp": ...}, each with
-    total_calls, total_minutes, missed_calls). Missed, rejected and blocked
-    calls add 0 seconds."""
+    """Calls, talk time and unanswered calls per agent (only agents with calls
+    in range), in total and by_channel ({"phone": ..., "whatsapp": ...}, each
+    with total_calls, total_minutes, missed_calls, unanswered_calls). Missed,
+    rejected and blocked calls add 0 seconds."""
     Call = models.Call
     rows = _channel_rows(_scoped(db.query(Call.user_id), since, until, agent_id, now), Call.user_id).all()
     per_user: dict[str, list] = {}
@@ -132,6 +137,7 @@ def agent_totals(
             "user_id": user_id,
             "total_calls": sum(r.calls for r in mine),
             "total_minutes": round(sum(r.seconds for r in mine) / 60, 1),
+            "unanswered_calls": sum(r.unanswered for r in mine),
             "by_channel": {ch: vars(t) for ch, t in _by_channel(mine).items()},
         }
         for user_id, mine in per_user.items()
@@ -154,6 +160,7 @@ class CallTotals:
     avg_duration_seconds: float      # over calls with talk time > 0; 0 if none
     missed_calls: int
     missed_call_rate: float          # fraction 0..1 (missed ÷ total); 0 if no calls
+    unanswered_calls: int            # outgoing with 0 s; not part of missed_calls
     by_channel: dict[str, ChannelTotals]  # "phone" / "whatsapp"
 
 
@@ -187,6 +194,7 @@ def call_totals(
         func.count(Call.id).label("total"),
         func.count(Call.id).filter(is_missed_sql(Call.direction)).label("missed"),
         func.avg(talk).filter(talk > 0).label("avg_duration"),
+        func.count(Call.id).filter(is_unanswered_sql(Call.direction, Call.duration_sec)).label("unanswered"),
     ), since, until, agent_id, now).one()
     total = totals.total or 0
     missed = totals.missed or 0
@@ -211,6 +219,7 @@ def call_totals(
         avg_duration_seconds=round(float(totals.avg_duration or 0), 1),
         missed_calls=missed,
         missed_call_rate=round(missed / total, 4) if total else 0.0,
+        unanswered_calls=totals.unanswered or 0,
         by_channel=by_channel,
     )
 

@@ -19,9 +19,17 @@ export function isNoRecordingCall(call: { direction: string }): boolean {
   return NO_RECORDING_DIRECTIONS.includes((call.direction || "").trim().toLowerCase());
 }
 
-// Duration cell for a call: "—" for unanswered calls and 0-second calls.
-export function formatCallDuration(call: { direction: string; duration_sec: number }): string {
-  return isNoRecordingCall(call) ? "—" : formatDuration(call.duration_sec);
+// An outgoing call nobody picked up: the backend's `outcome` "unanswered"
+// (outgoing with 0 s). Falls back to the same rule for an older backend that
+// doesn't send `outcome`.
+export function isUnanswered(call: { direction: string; duration_sec: number; outcome?: string }): boolean {
+  if (call.outcome !== undefined) return call.outcome === "unanswered";
+  return (call.direction || "").trim().toLowerCase() === "outgoing" && (call.duration_sec ?? 0) <= 0;
+}
+
+// Duration cell for a call: "—" for missed/rejected/blocked, unanswered and 0-second calls.
+export function formatCallDuration(call: { direction: string; duration_sec: number; outcome?: string }): string {
+  return isNoRecordingCall(call) || isUnanswered(call) ? "—" : formatDuration(call.duration_sec);
 }
 
 export function formatDuration(sec: number): string {
@@ -39,6 +47,13 @@ export function shortDay(day: string): string {
     month: "short",
     timeZone: "UTC",
   });
+}
+
+// "12 unanswered", the line under a Total calls tile: outgoing calls nobody
+// picked up (still part of the total). Nothing for an older backend that
+// doesn't count them.
+export function unansweredLine(n: number | undefined): string | undefined {
+  return n === undefined ? undefined : `${formatCount(n)} unanswered`;
 }
 
 // 2480 -> "2,480"

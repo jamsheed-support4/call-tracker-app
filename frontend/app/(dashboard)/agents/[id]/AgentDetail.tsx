@@ -17,7 +17,7 @@ import SegmentedControl, { type Segment } from "@/app/_components/SegmentedContr
 import StatCard from "@/app/_components/StatCard";
 import { TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { EmptyState, ErrorState, LoadingRows, StatePanel } from "@/app/_components/TableState";
-import { formatCallDuration, formatCount, formatTime } from "@/app/_components/format";
+import { formatCallDuration, formatCount, formatTime, isUnanswered, unansweredLine } from "@/app/_components/format";
 
 const DIRECTIONS = ["all", "incoming", "outgoing", "missed", "rejected"] as const;
 const DIRECTION_OPTIONS: Segment<string>[] = DIRECTIONS.map((d) => ({
@@ -199,7 +199,12 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
 
       {/* Counters */}
       <div className="grid grid-cols-1 gap-gutter sm:grid-cols-3">
-        <StatCard label="Total calls" value={formatCount(stat?.total_calls ?? 0)} />
+        <StatCard
+          label="Total calls"
+          value={formatCount(stat?.total_calls ?? 0)}
+          // No stats row = no calls yet, so 0; a row without the field = older backend.
+          detail={unansweredLine(stat ? stat.unanswered_calls : 0)}
+        />
         <StatCard label="Total talk time" value={`${(stat?.total_minutes ?? 0).toFixed(0)} min`} />
         <StatCard
           label={filtersActive ? "Matching filters" : "Calls listed"}
@@ -300,7 +305,7 @@ export default function AgentDetail({ agentId }: { agentId: string }) {
                         <CallContact call={c} />
                       </Td>
                       <Td>
-                        <DirectionBadge direction={c.direction} channel={c.channel} />
+                        <DirectionBadge direction={c.direction} channel={c.channel} unanswered={isUnanswered(c)} />
                       </Td>
                       <Td className="whitespace-nowrap text-muted">{formatTime(c.started_at)}</Td>
                       <Td className="text-muted">{formatCallDuration(c)}</Td>

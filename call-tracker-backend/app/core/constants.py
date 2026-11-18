@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func
 
 
 # Call types that never have a conversation, so never a recording. Some phones
@@ -64,6 +64,27 @@ def is_missed(direction: Optional[str]) -> bool:
 def is_missed_sql(column):
     """The same rule as is_missed(), as a SQL condition on a direction column."""
     return func.lower(func.trim(column)).in_(MISSED_DIRECTIONS)
+
+
+# A call's outcome, derived (never stored): "unanswered" for an outgoing call
+# with no talk time (the customer didn't pick up), otherwise its direction as
+# compared everywhere (normalize_direction). Same rule on both channels. It is
+# also what makes a missed-call callback "no answer" (missed_callbacks.py).
+UNANSWERED_OUTCOME = "unanswered"
+OUTCOMES = (UNANSWERED_OUTCOME,)  # the outcome values the call filters accept
+
+
+def is_unanswered(direction: Optional[str], duration_sec: Optional[int]) -> bool:
+    return normalize_direction(direction) == "outgoing" and (duration_sec or 0) <= 0
+
+
+def is_unanswered_sql(direction, duration):
+    """The same rule as is_unanswered(), as a SQL condition (NULL duration is 0)."""
+    return and_(func.lower(func.trim(direction)) == "outgoing", func.coalesce(duration, 0) <= 0)
+
+
+def call_outcome(direction: Optional[str], duration_sec: Optional[int]) -> str:
+    return UNANSWERED_OUTCOME if is_unanswered(direction, duration_sec) else normalize_direction(direction)
 
 
 # Call channels (calls.channel). Calls from old app versions are phone calls.

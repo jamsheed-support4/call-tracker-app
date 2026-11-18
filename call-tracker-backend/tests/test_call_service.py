@@ -367,15 +367,15 @@ def test_export_csv_rows_newest_first_and_escaped(db, people):
     assert rows[0] == EXPORT_HEADER
     by_name = {
         "c5": ["2026-01-14 23:45", "Binu", "Meena (+919811111111)", "incoming", "2:05", "No",
-               "phone", "Meena"],
+               "phone", "Meena", "incoming"],
         "c4": ["2026-01-13 12:00", "Binu", "'=HYPERLINK(\"x\") (+919800000004)", "outgoing",
-               "10:00", "Yes", "phone", "'=HYPERLINK(\"x\")"],
+               "10:00", "Yes", "phone", "'=HYPERLINK(\"x\")", "outgoing"],
         "c3": ["2026-01-11 10:30", "Asha", "50% Off_Shop (+919800000003)", "missed", "0:00", "No",
-               "phone", "50% Off_Shop"],
+               "phone", "50% Off_Shop", "missed"],
         "c2": ["2026-01-11 10:30", "Asha", "Unknown (+919800000002)", "incoming", "0:30", "No",
-               "phone", ""],
+               "phone", "", "incoming"],
         "c1": ["2026-01-10 09:00", "Asha", "Ravi Kumar (+919800000001)", "outgoing", "2:05", "Yes",
-               "phone", "Ravi Kumar"],
+               "phone", "Ravi Kumar", "outgoing"],
     }
     assert rows[1:] == [by_name[n] for n in ["c5", "c4", *tie, "c1"]]
 
@@ -426,8 +426,10 @@ def test_export_row_fallbacks():
         fields = dict(started_at=None, contact_name=None, phone_number=None,
                       duration_sec=None, direction=None, recording_status=None, channel=None)
         return export_row(SimpleNamespace(**{**fields, **kw}), agent)
-    assert row() == ["", "", "Unknown", "", "0:00", "No", "phone", ""]
-    assert row(channel="whatsapp", contact_name="=Asha")[6:] == ["whatsapp", "'=Asha"]
+    assert row() == ["", "", "Unknown", "", "0:00", "No", "phone", "", ""]
+    assert row(channel="whatsapp", contact_name="=Asha")[6:8] == ["whatsapp", "'=Asha"]
+    assert row(direction="outgoing", duration_sec=0)[8] == "unanswered"
+    assert row(direction="outgoing", duration_sec=5)[8] == "outgoing"
     assert row(contact_name="Only Name")[2] == "Only Name"
     assert row(phone_number="+911")[2] == "Unknown (+911)"
     assert row(duration_sec=-5)[4] == "0:00"

@@ -1,11 +1,11 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, computed_field, field_validator, model_validator
 
 from app.core.constants import (
     CHANNEL_PHONE, CHANNEL_WHATSAPP, MAX_CONTACT_NAME_LENGTH, UNKNOWN_DIRECTION,
-    normalize_direction, whatsapp_client_call_id,
+    call_outcome, normalize_direction, whatsapp_client_call_id,
 )
 
 Channel = Literal["phone", "whatsapp"]
@@ -83,6 +83,13 @@ class CallOut(BaseModel):
     source: Optional[str] = None            # WhatsApp: notification / cube
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field
+    @property
+    def outcome(self) -> str:
+        """'unanswered' for an outgoing call with 0 s, otherwise the direction
+        (trimmed, lower-case). Derived, never stored; direction is unchanged."""
+        return call_outcome(self.direction, self.duration_sec)
 
 
 class CallPage(BaseModel):

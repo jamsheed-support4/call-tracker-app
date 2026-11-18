@@ -10,7 +10,20 @@ const TONES: Record<string, Tone> = {
   rejected: "warning",
 };
 
-export default function DirectionBadge({ direction, channel }: { direction: string; channel?: Channel | null }) {
+export default function DirectionBadge({
+  direction,
+  channel,
+  unanswered = false,
+}: {
+  direction: string;
+  channel?: Channel | null;
+  unanswered?: boolean; // isUnanswered(call): shown instead of "Outgoing"
+}) {
+  // An outgoing call with 0 s: nobody picked up. Grey, not the green of a
+  // connected outgoing call, and spelled out so it never relies on colour alone.
+  if (unanswered) {
+    return <Badge tone="muted">Unanswered</Badge>;
+  }
   // A WhatsApp call found only through its Cube recording: we know it happened,
   // not which way it went.
   if (channel === "whatsapp" && direction.trim().toLowerCase() === "unknown") {

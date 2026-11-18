@@ -7,7 +7,7 @@ import Card from "@/app/_components/Card";
 import ChannelStats from "@/app/_components/ChannelStats";
 import StatCard from "@/app/_components/StatCard";
 import { ErrorState } from "@/app/_components/TableState";
-import { formatCount, formatDuration } from "@/app/_components/format";
+import { formatCount, formatDuration, unansweredLine } from "@/app/_components/format";
 
 export default function Dashboard() {
   const [stats, setStats] = useState<Stat[]>([]);
@@ -69,6 +69,7 @@ export default function Dashboard() {
           label="Total calls"
           value={formatCount(summary?.total_calls ?? totalCalls)}
           trend={summary?.daily_counts.map((d) => d.count)}
+          detail={unansweredLine(summary?.unanswered_calls)}
         />
         <StatCard
           label="Top caller"

@@ -22,8 +22,8 @@ from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
 from app.core.constants import (
-    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
-    needs_recording, needs_recording_sql, normalize_direction,
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, OUTCOMES, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+    UNANSWERED_OUTCOME, call_outcome, is_unanswered_sql, needs_recording, needs_recording_sql, normalize_direction,
 )
 from app.core.phone import normalize_phone
 from app.services.device_service import DEVICE_NOT_ACTIVE
@@ -44,9 +44,9 @@ SORTABLE_CALL_COLUMNS = {
     "duration_sec": models.Call.duration_sec,
 }
 
-# Channel and Contact name were added last, so earlier columns keep their positions.
+# Channel, Contact name and Outcome were added last, so earlier columns keep their positions.
 EXPORT_HEADER = ["Date & time (IST)", "Agent", "Phone/Contact", "Direction", "Duration", "Recording",
-                 "Channel", "Contact name"]
+                 "Channel", "Contact name", "Outcome"]
 EXPORT_CHUNK = 500  # rows fetched from the DB (and written out) at a time
 
 
@@ -375,10 +375,12 @@ class CallFilters:
     start_date: Optional[datetime] = None             # inclusive; naive = IST
     end_date: Optional[datetime] = None               # inclusive; naive = IST
     channel: Optional[str] = None                     # 'phone' / 'whatsapp'
+    outcome: Optional[str] = None                     # 'unanswered' (outgoing with 0 s)
 
     def apply(self, q: Query) -> Query:
         """Add these filters to a query that selects from calls.
-        Raises ValidationFailed for a malformed user_id or an unknown channel."""
+        Raises ValidationFailed for a malformed user_id, an unknown channel
+        or an unknown outcome."""
         if self.user_id:
             q = q.filter(models.Call.user_id == canonical_uuid(self.user_id, "user_id"))
         if self.direction:
@@ -401,6 +403,11 @@ class CallFilters:
             if self.channel not in CHANNELS:
                 raise ValidationFailed(f"channel must be one of: {', '.join(CHANNELS)}")
             q = q.filter(models.Call.channel == self.channel)
+        if self.outcome:
+            if self.outcome not in OUTCOMES:
+                raise ValidationFailed(f"outcome must be one of: {', '.join(OUTCOMES)}")
+            if self.outcome == UNANSWERED_OUTCOME:
+                q = q.filter(is_unanswered_sql(models.Call.direction, models.Call.duration_sec))
         return q
 
 
@@ -413,10 +420,11 @@ def filter_calls(
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     channel: Optional[str] = None,
+    outcome: Optional[str] = None,
 ) -> Query:
     """Query of the calls matching the filters (unordered; add your own
     order_by / limit, or use list_calls for the dashboard's paging)."""
-    filters = CallFilters(user_id, direction, search, start_date, end_date, channel)
+    filters = CallFilters(user_id, direction, search, start_date, end_date, channel, outcome)
     return filters.apply(db.query(models.Call))
 
 
@@ -488,6 +496,7 @@ def export_row(call: models.Call, agent_name: Optional[str]) -> list[str]:
         "Yes" if call.recording_status == "uploaded" else "No",
         call.channel or CHANNEL_PHONE,
         call.contact_name or "",
+        call_outcome(call.direction, call.duration_sec),
     )]
 
 

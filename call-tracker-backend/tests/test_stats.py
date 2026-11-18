@@ -18,7 +18,7 @@ def get(api, admin, path, **params):
     return res.json()
 
 
-NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0}
+NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0, "unanswered_calls": 0}
 
 
 # /admin/health fields for an agent with no WhatsApp calls and no reported sources.
@@ -57,8 +57,8 @@ def test_stats_per_agent_totals(api, admin, sample_calls):
     s = sample_calls
     body = get(api, admin, "/admin/stats")
     assert sorted(phone_only(body), key=lambda r: r["total_calls"]) == [
-        {"user_id": s.binu.id, "total_calls": 2, "total_minutes": 12.1},  # 725 s
-        {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6},   # 155 s
+        {"user_id": s.binu.id, "total_calls": 2, "total_minutes": 12.1, "unanswered_calls": 0},  # 725 s
+        {"user_id": s.asha.id, "total_calls": 3, "total_minutes": 2.6, "unanswered_calls": 0},   # 155 s
     ]
 
 
@@ -104,9 +104,12 @@ def test_summary_known_dataset(api, admin, new_agent, fixed_clock):
 
     body = get(api, admin, "/admin/stats/summary")
     assert set(body) == {"total_calls", "top_caller", "avg_duration_seconds", "missed_calls",
-                         "missed_call_rate", "by_channel", "daily_counts"}
-    assert body["by_channel"] == {"phone": {"total_calls": 8, "total_minutes": 3.0, "missed_calls": 3},
+                         "missed_call_rate", "unanswered_calls", "by_channel", "daily_counts"}
+    assert body["by_channel"] == {"phone": {"total_calls": 8, "total_minutes": 3.0, "missed_calls": 3,
+                                            "unanswered_calls": 2},
                                   "whatsapp": NO_WHATSAPP}
+    # Binu's two 0 s outgoing calls (the future one is never counted); still in total_calls.
+    assert body["unanswered_calls"] == 2
     assert body["total_calls"] == 8
     # 4 calls each: tie broken by name.
     assert body["top_caller"] == {"user_id": asha.id, "name": "Asha", "call_count": 4}
@@ -144,7 +147,7 @@ def test_summary_empty(api, admin):
     body = get(api, admin, "/admin/stats/summary")
     assert {k: v for k, v in body.items() if k != "daily_counts"} == {
         "total_calls": 0, "top_caller": None, "avg_duration_seconds": 0.0,
-        "missed_calls": 0, "missed_call_rate": 0.0,
+        "missed_calls": 0, "missed_call_rate": 0.0, "unanswered_calls": 0,
         "by_channel": {"phone": NO_WHATSAPP, "whatsapp": NO_WHATSAPP},
     }
     assert [d["count"] for d in body["daily_counts"]] == [0] * 14
@@ -293,7 +296,7 @@ def test_future_dated_calls_are_not_counted(api, admin, new_agent):
     add_call(a, "missed", now + timedelta(hours=3), 0, "9000000003")
 
     assert phone_only(get(api, admin, "/admin/stats")) == [
-        {"user_id": a.id, "total_calls": 1, "total_minutes": 2.0}]
+        {"user_id": a.id, "total_calls": 1, "total_minutes": 2.0, "unanswered_calls": 0}]
     s = get(api, admin, "/admin/stats/summary")
     assert (s["total_calls"], s["missed_calls"], s["avg_duration_seconds"],
             s["top_caller"]["call_count"], sum(d["count"] for d in s["daily_counts"])) == (
@@ -464,19 +467,21 @@ def test_stats_split_by_channel(api, admin, new_agent):
     add_call(b, "outgoing", duration=600, channel="whatsapp", client_key="w4")
 
     rows = {r["user_id"]: r for r in get(api, admin, "/admin/stats")}
-    assert rows[a.id] == {"user_id": a.id, "total_calls": 5, "total_minutes": 3.5, "by_channel": {
-        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1},
-        "whatsapp": {"total_calls": 3, "total_minutes": 1.5, "missed_calls": 1}}}
-    assert rows[b.id] == {"user_id": b.id, "total_calls": 1, "total_minutes": 10.0, "by_channel": {
+    assert rows[a.id] == {"user_id": a.id, "total_calls": 5, "total_minutes": 3.5, "unanswered_calls": 0,
+                          "by_channel": {
+        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1, "unanswered_calls": 0},
+        "whatsapp": {"total_calls": 3, "total_minutes": 1.5, "missed_calls": 1, "unanswered_calls": 0}}}
+    assert rows[b.id] == {"user_id": b.id, "total_calls": 1, "total_minutes": 10.0, "unanswered_calls": 0,
+                          "by_channel": {
         "phone": NO_WHATSAPP,
-        "whatsapp": {"total_calls": 1, "total_minutes": 10.0, "missed_calls": 0}}}
+        "whatsapp": {"total_calls": 1, "total_minutes": 10.0, "missed_calls": 0, "unanswered_calls": 0}}}
 
     s = get(api, admin, "/admin/stats/summary")
     assert (s["total_calls"], s["missed_calls"], s["missed_call_rate"]) == (6, 2, 0.3333)
     assert s["avg_duration_seconds"] == 202.5  # (120 + 60 + 30 + 600) / 4
     assert s["by_channel"] == {
-        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1},
-        "whatsapp": {"total_calls": 4, "total_minutes": 11.5, "missed_calls": 1}}
+        "phone": {"total_calls": 2, "total_minutes": 2.0, "missed_calls": 1, "unanswered_calls": 0},
+        "whatsapp": {"total_calls": 4, "total_minutes": 11.5, "missed_calls": 1, "unanswered_calls": 0}}
     assert sum(d["count"] for d in s["daily_counts"]) == 6  # the trend counts both channels
 
 

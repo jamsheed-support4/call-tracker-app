@@ -7,7 +7,8 @@ Rules:
 - A case starts with a missed/rejected call. Further misses from the same
   customer to the same agent join the open case (attempts += 1).
 - The first of these, same agent + same number, resolves it:
-    outgoing call                    -> "called_back"
+    outgoing call                    -> "called_back" ("no answer" when it is
+                                        unanswered: 0 s, constants.is_unanswered)
     incoming call answered (dur > 0) -> "customer_called_again"
 - Nothing within 24h of the first miss -> "not_called_back";
   still under 24h old and unresolved     -> "waiting".
@@ -26,7 +27,7 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable, Optional
 
-from app.core.constants import CHANNEL_PHONE, CHANNEL_WHATSAPP, is_missed, normalize_direction
+from app.core.constants import CHANNEL_PHONE, CHANNEL_WHATSAPP, is_missed, is_unanswered, normalize_direction
 
 CASE_WINDOW = timedelta(hours=24)
 
@@ -145,7 +146,8 @@ def build_cases(calls: Iterable[CallRow], now: datetime) -> list[Case]:
             elif d == "outgoing":
                 open_case.status = "called_back"
                 open_case.callback_seconds = _since_first_miss(open_case, c)
-                open_case.callback_connected = (c.duration_sec or 0) > 0
+                # "No answer" is exactly the unanswered outcome (outgoing, 0 s).
+                open_case.callback_connected = not is_unanswered(c.direction, c.duration_sec)
                 _resolve(open_case, c)
                 open_case = None
             elif d == "incoming" and (c.duration_sec or 0) > 0:

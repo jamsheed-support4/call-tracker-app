@@ -12,7 +12,13 @@ export type Call = {
   // Absent from backends older than the WhatsApp release: treat as "phone".
   channel?: Channel;
   source?: string | null; // WhatsApp: "notification" / "cube"
+  // Derived by the backend: "unanswered" for an outgoing call with 0 s, otherwise
+  // the direction (trimmed, lower-case). Absent from older backends.
+  outcome?: string;
 };
+
+// The outcome values the calls list and export can filter on.
+export type Outcome = "unanswered";
 
 export type Channel = "phone" | "whatsapp";
 
@@ -21,6 +27,7 @@ export type ChannelTotals = {
   total_calls: number;
   total_minutes: number;
   missed_calls: number;
+  unanswered_calls?: number; // outgoing with 0 s; absent from older backends
 };
 
 export type ByChannel = Record<Channel, ChannelTotals>;
@@ -29,6 +36,7 @@ export type Stat = {
   user_id: string;
   total_calls: number;
   total_minutes: number;
+  unanswered_calls?: number; // outgoing with 0 s; absent from older backends
   by_channel?: ByChannel; // absent from backends older than the WhatsApp release
 };
 
@@ -168,6 +176,7 @@ export async function getCalls(params: {
   start_date?: string; // ISO datetime with offset, inclusive
   end_date?: string; // ISO datetime with offset, inclusive
   channel?: Channel;
+  outcome?: Outcome;
   limit?: number;
   offset?: number;
   sort_by?: "started_at" | "duration_sec";
@@ -180,6 +189,7 @@ export async function getCalls(params: {
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.channel) q.set("channel", params.channel);
+  if (params.outcome) q.set("outcome", params.outcome);
   if (params.limit) q.set("limit", String(params.limit));
   if (params.offset) q.set("offset", String(params.offset));
   if (params.sort_by) q.set("sort_by", params.sort_by);
@@ -197,6 +207,7 @@ export async function exportCalls(params: {
   start_date?: string;
   end_date?: string;
   channel?: Channel;
+  outcome?: Outcome;
 }): Promise<Blob | null> {
   const q = new URLSearchParams();
   if (params.direction) q.set("direction", params.direction);
@@ -205,6 +216,7 @@ export async function exportCalls(params: {
   if (params.start_date) q.set("start_date", params.start_date);
   if (params.end_date) q.set("end_date", params.end_date);
   if (params.channel) q.set("channel", params.channel);
+  if (params.outcome) q.set("outcome", params.outcome);
   const res = await apiFetch(`/admin/calls/export?${q.toString()}`);
   if (!res.ok) throw new Error("Export failed");
   if (res.status === 204) return null;
@@ -223,6 +235,7 @@ export type StatsSummary = {
   avg_duration_seconds: number;
   missed_calls: number;
   missed_call_rate: number; // fraction 0..1
+  unanswered_calls?: number; // outgoing with 0 s (not part of missed_calls); absent from older backends
   by_channel?: ByChannel; // the totals above split by channel
   daily_counts: { date: string; count: number }[]; // last 14 days, oldest first
 };
