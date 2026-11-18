@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, case, func
+from sqlalchemy import and_, case, func, or_
 
 
 # Call types that never have a conversation, so never a recording. Some phones
@@ -99,8 +99,36 @@ def whatsapp_client_call_id(client_key: str) -> str:
 
 
 # Type of a WhatsApp call found only through its Cube recording. Not missed,
-# its duration is talk time, and it never needs a recording (it came with one).
+# and its duration is talk time.
 UNKNOWN_DIRECTION = "unknown"
+WHATSAPP_SOURCE_CUBE = "cube"
+
+
+def is_cube_only(channel: Optional[str], source: Optional[str], direction: Optional[str]) -> bool:
+    """A WhatsApp call known only from its Cube recording (source 'cube',
+    direction 'unknown')."""
+    return (channel == CHANNEL_WHATSAPP and source == WHATSAPP_SOURCE_CUBE
+            and normalize_direction(direction) == UNKNOWN_DIRECTION)
+
+
+def is_cube_only_sql(channel, source, direction):
+    """The same rule as is_cube_only(), as a SQL condition."""
+    return and_(channel == CHANNEL_WHATSAPP, source == WHATSAPP_SOURCE_CUBE,
+                func.lower(func.trim(direction)) == UNKNOWN_DIRECTION)
+
+
+def wants_recording(direction: Optional[str], channel: Optional[str], source: Optional[str]) -> bool:
+    """Whether a call with talk time has audio worth asking the phone for:
+    incoming/outgoing (needs_recording), and Cube-only WhatsApp calls, whose
+    audio is the Cube recording itself. Callers check duration > 0 themselves."""
+    return needs_recording(direction) or is_cube_only(channel, source, direction)
+
+
+def wants_recording_sql(call):
+    """The same rule as wants_recording(), as a SQL condition on the calls
+    table (pass models.Call)."""
+    return or_(needs_recording_sql(call.direction),
+               is_cube_only_sql(call.channel, call.source, call.direction))
 # Longest contact_name stored; longer ones are cut.
 MAX_CONTACT_NAME_LENGTH = 255
 

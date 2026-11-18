@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.core import config
-from app.core.constants import RECORDING_NOT_WANTED_STATUSES, needs_recording_sql
+from app.core.constants import RECORDING_NOT_WANTED_STATUSES, wants_recording_sql
 from app.services import audio_convert, device_service
 from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable
 from app.services.validation import canonical_uuid
@@ -234,8 +234,9 @@ PENDING_RECORDINGS_MAX = 500
 def pending_recordings(
     db: Session, user_id: str, now: Optional[datetime] = None,
 ) -> list[models.Call]:
-    """Recent incoming/outgoing talk-time calls with no stored audio on the
-    user's active device, newest first.
+    """Recent talk-time calls with no stored audio on the user's active device
+    that can have audio (incoming/outgoing, and Cube-only WhatsApp calls),
+    newest first.
 
     Only the active device: the phone uploads with its own device_id, so a call
     on a replaced device row could never be matched (the upload would 404 on
@@ -254,9 +255,9 @@ def pending_recordings(
             models.Call.device_id.in_(
                 select(models.Device.id).where(device_service.active_device_filter(user_id))),
             models.Call.duration_sec > 0,
-            # Only incoming/outgoing calls have audio, whatever duration was stored
+            # Only calls that can have audio, whatever duration was stored
             # (also covers rows stored "pending" before that rule).
-            needs_recording_sql(models.Call.direction),
+            wants_recording_sql(models.Call),
             or_(
                 models.Call.recording_status.is_(None),
                 models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),

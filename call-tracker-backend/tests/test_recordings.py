@@ -4,6 +4,7 @@ Storage is the in-memory FakeStorage from conftest (no real bucket)."""
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -459,6 +460,42 @@ def test_recording_attaches_to_whatsapp_call_with_no_talk_time_yet(api, agent, f
     db = SessionLocal()
     assert {c.recording_status for c in db.query(models.Call).all()} == {"uploaded"}
     db.close()
+
+
+def test_cube_only_call_with_talk_time_is_in_the_pending_list(api, agent, fake_storage):
+    # A failed first upload is retried from /recordings/pending, by client_key.
+    wa_batch(api, agent, "cube-1", "unknown", 30, source="cube")
+    wa_batch(api, agent, "cube-0", "unknown", 0, source="cube")          # no talk time
+    wa_batch(api, agent, "notif-u", "unknown", 30, source="notification")  # not Cube-only
+    pending = api.get("/recordings/pending", headers=agent.headers).json()
+    assert [(p["client_call_id"], p["client_key"], p["channel"]) for p in pending] == [
+        ("wa:cube-1", "cube-1", "whatsapp")]
+    assert upload(api, agent, None, client_key="cube-1").status_code == 200
+    assert api.get("/recordings/pending", headers=agent.headers).json() == []
+
+
+@pytest.mark.parametrize("direction,channel,source,wanted", [
+    ("unknown", "whatsapp", "cube", True),
+    (" UNKNOWN ", "whatsapp", "cube", True),
+    ("unknown", "whatsapp", "notification", False),
+    ("unknown", "whatsapp", None, False),
+    ("unknown", "phone", "cube", False),
+    ("incoming", "whatsapp", "cube", True),     # incoming/outgoing: wanted as before
+    ("outgoing", "phone", None, True),
+    ("missed", "whatsapp", "cube", False),
+    (None, "whatsapp", "cube", False),
+])
+def test_wants_recording_python_and_sql_agree(clean_db, direction, channel, source, wanted):
+    from sqlalchemy import String, literal, select
+
+    from app.core.constants import wants_recording, wants_recording_sql
+    from app.db.session import engine
+
+    assert wants_recording(direction, channel, source) is wanted
+    row = SimpleNamespace(direction=literal(direction, String), channel=literal(channel, String),
+                          source=literal(source, String))
+    with engine.connect() as conn:
+        assert bool(conn.execute(select(wants_recording_sql(row))).scalar()) is wanted
 
 
 def test_upload_by_wa_client_call_id_also_works(api, agent, fake_storage):

@@ -409,12 +409,52 @@ def test_whatsapp_number_is_optional_and_bad_numbers_never_fail(api, agent):
         (None, None), ("not a number", None)]
 
 
-def test_whatsapp_unknown_type_is_talk_time_without_recording_wanted(api, agent):
+def test_cube_only_whatsapp_call_with_talk_time_wants_its_recording(api, agent):
     res = batch(api, agent, [wa("c1", "unknown", 45, source="cube")])
     assert res.status_code == 200
-    assert res.json()["need_recording_keys"] == []
+    assert res.json() == {"received": 1, "need_recording": [], "duplicates_skipped": 0,
+                          "need_recording_keys": ["c1"]}
     [row] = stored(user_id=agent.id)
-    assert (row.direction, row.duration_sec, row.recording_status) == ("unknown", 45, "not_needed")
+    assert (row.direction, row.duration_sec, row.recording_status) == ("unknown", 45, "pending")
+
+
+def test_cube_only_whatsapp_call_rules(api, agent):
+    res = batch(api, agent, [
+        wa("cube-talk", "unknown", 30, source="cube"),     # wanted
+        wa("cube-zero", "unknown", 0, source="cube"),      # no talk time: nothing to ask for
+        wa("cube-case", " Unknown ", 20, source="cube"),   # direction compared trimmed, any case
+        wa("notif-unknown", "unknown", 30, source="notification"),  # not Cube-only
+        wa("no-source", "unknown", 30),                    # not Cube-only
+        wa("notif-in", "incoming", 30, source="notification"),      # as before: wanted
+    ])
+    assert res.json()["need_recording_keys"] == ["cube-talk", "cube-case", "notif-in"]
+    assert res.json()["need_recording"] == []
+    status = {r.client_key: r.recording_status for r in stored(user_id=agent.id)}
+    assert status == {
+        "cube-talk": "pending", "cube-zero": "not_needed", "cube-case": "pending",
+        "notif-unknown": "not_needed", "no-source": "not_needed", "notif-in": "pending",
+    }
+
+
+def test_cube_only_call_resent_with_talk_time_becomes_pending(api, agent):
+    first = batch(api, agent, [wa("c2", "unknown", 0, source="cube")])
+    assert first.json()["need_recording_keys"] == []
+    second = batch(api, agent, [wa("c2", "unknown", 40, source="cube")])
+    assert second.json()["need_recording_keys"] == ["c2"]
+    [row] = stored(user_id=agent.id)
+    assert (row.duration_sec, row.recording_status) == (40, "pending")
+
+
+def test_cube_only_call_is_no_longer_wanted_once_uploaded(api, agent, fake_storage):
+    batch(api, agent, [wa("c3", "unknown", 25, source="cube")])
+    res = api.post("/recordings/upload", headers=agent.headers,
+                   data={"device_id": agent.device_id, "client_key": "c3"},
+                   files={"file": ("rec.m4a", b"audio", "audio/mp4")})
+    assert res.status_code == 200
+    resend = batch(api, agent, [wa("c3", "unknown", 25, source="cube")])
+    assert resend.json()["need_recording_keys"] == []
+    [row] = stored(user_id=agent.id)
+    assert row.recording_status == "uploaded"
 
 
 def test_whatsapp_missed_call_has_no_talk_time(api, agent):

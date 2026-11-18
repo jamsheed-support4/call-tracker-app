@@ -23,7 +23,8 @@ from sqlalchemy.orm import Query, Session, joinedload
 from app import models
 from app.core.constants import (
     CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, OUTCOMES, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
-    UNANSWERED_OUTCOME, call_outcome, is_unanswered_sql, needs_recording, needs_recording_sql, normalize_direction,
+    UNANSWERED_OUTCOME, call_outcome, is_unanswered_sql, normalize_direction,
+    wants_recording, wants_recording_sql,
 )
 from app.core.phone import normalize_phone
 from app.services.device_service import DEVICE_NOT_ACTIVE
@@ -108,8 +109,11 @@ def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
         "channel": call.get("channel") or CHANNEL_PHONE,
         "client_key": call.get("client_key"),
         "source": call.get("source"),
-        # Only incoming/outgoing calls with talk time have audio to ask for.
-        "recording_status": "pending" if duration > 0 and needs_recording(call["direction"]) else "not_needed",
+        # Only calls with talk time that can have audio are asked for:
+        # incoming/outgoing, and Cube-only WhatsApp calls (wants_recording).
+        "recording_status": "pending" if duration > 0 and wants_recording(
+            call["direction"], call.get("channel") or CHANNEL_PHONE, call.get("source"),
+        ) else "not_needed",
     }
 
 
@@ -159,10 +163,10 @@ def receive_batch(
     pairing has replaced (only tokens without device claims get this far).
 
     need_recording is read from the stored rows after that, in batch order:
-    every sent incoming/outgoing phone call whose recording is still wanted
+    every sent phone call (incoming/outgoing) whose recording is still wanted
     (any status not in RECORDING_NOT_WANTED_STATUSES, e.g. pending /
     not_found), by client_call_id. need_recording_keys is the same for WhatsApp
-    calls, by client_key. Calls skipped by the resend or same-call guard are
+    calls (incoming/outgoing, and Cube-only calls with talk time), by client_key. Calls skipped by the resend or same-call guard are
     in neither, nor are WhatsApp calls skipped by the client_key guard.
     """
     calls = list(calls)
@@ -207,7 +211,7 @@ def receive_batch(
             models.Call.device_id == device_id,
             models.Call.client_call_id.in_(client_ids),
             models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
-            needs_recording_sql(models.Call.direction),
+            wants_recording_sql(models.Call),
         )
     }
     need_recording, need_keys = [], []
@@ -333,7 +337,8 @@ def _same_call_stored(
 def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:
     """Stored "not_needed" calls with no talk time that this batch resends with
     talk time: take the new duration, and mark them "pending" if they are
-    incoming/outgoing (other types stay "not_needed"). Nothing else about the
+    incoming/outgoing or Cube-only WhatsApp calls (wants_recording; other types
+    stay "not_needed"). Nothing else about the
     stored call changes, and a call stored as missed/rejected/blocked never does."""
     longest: dict[str, int] = {}  # a call sent twice in one batch: its longest duration
     for r in rows:
@@ -357,7 +362,7 @@ def _gain_talk_time(db: Session, device_id: str, rows: list[dict]) -> None:
         .values(
             duration_sec=resent.c.duration_sec,
             recording_status=case(
-                (needs_recording_sql(models.Call.direction), "pending"), else_="not_needed",
+                (wants_recording_sql(models.Call), "pending"), else_="not_needed",
             ),
         )
     )
