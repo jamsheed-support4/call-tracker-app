@@ -36,6 +36,13 @@ same contact, never this call. Then:
   recording or took another Cube call: undecidable, so KEPT as its own call
   (logged). It may be a second file of that call or a call of its own; an
   unanswered call nearby doesn't make it ringing.
+- Safety limit on the ringing drop: WhatsApp rings for about 45 s, so a Cube
+  file longer than MAX_RINGING_SEC (90 s) on an unanswered call is not surely
+  ringing: KEPT as undecided, WARNING "long Cube recording on unanswered call".
+- An empty Cube file (0 s, or recording_status not_needed: no audio) is never
+  merged: if it matches any notification call it is DROPPED like a short file
+  (WARNING logged). Of several Cube files matching one answered call, the one
+  with a stored recording, then the longest, is merged.
 - It matches no notification call at all: a recording shorter than
   SHORT_CUBE_SEC is a stray (an attempt that never connected): DROPPED with
   its recording, WARNING logged. A longer one stays a Cube-only call.
@@ -66,11 +73,32 @@ CUBE_BEFORE_CALL = timedelta(seconds=15)
 CUBE_AFTER_CALL = timedelta(minutes=2)
 # A Cube file matching no call, shorter than this, is dropped.
 SHORT_CUBE_SEC = 5
+# A Cube file on an unanswered call is dropped as ringing only up to this long
+# (WhatsApp rings for ~45 s); a longer one is kept as undecided.
+MAX_RINGING_SEC = 90
 SOURCE_NOTIFICATION = "notification"
 
 MERGE = "merge"   # Cube call merged into the notification call
 DROP = "drop"     # Cube call deleted: ringing of an unanswered call, or a short unmatched file
-KEEP = "keep"     # Cube call left alone: its answered match already has a recording
+KEEP = "keep"     # Cube call left alone: undecidable (see the reasons)
+
+# Why a pair got its action.
+REASON_MERGE = "merge"                  # MERGE
+REASON_RINGING = "ringing"              # DROP: matches only unanswered calls, <= MAX_RINGING_SEC
+REASON_EMPTY = "empty"                  # DROP: 0 s / no audio, matches a notification call
+REASON_SHORT_UNMATCHED = "short"        # DROP: matches nothing, < SHORT_CUBE_SEC
+REASON_HAS_RECORDING = "has_recording"  # KEEP: its answered match already has a recording
+REASON_LONG_RINGING = "long_ringing"    # KEEP: > MAX_RINGING_SEC on an unanswered call
+
+# For the cleanup script's output.
+REASON_TEXT = {
+    REASON_MERGE: "",
+    REASON_RINGING: "ringing of an unanswered call",
+    REASON_EMPTY: "empty Cube file (0 s / no recording), never merged",
+    REASON_SHORT_UNMATCHED: "short Cube file matching no call",
+    REASON_HAS_RECORDING: "undecided: answered call already has a recording",
+    REASON_LONG_RINGING: f"undecided: long Cube recording on unanswered call (> {MAX_RINGING_SEC} s)",
+}
 
 # recording_status values carried from the Cube call to the kept call.
 _CARRIED_STATUSES = ("uploaded", "too_large")
@@ -81,11 +109,12 @@ class Pair:
     action: str                  # MERGE / DROP / KEEP
     cube: models.Call
     notification: Optional[models.Call]  # None: a short Cube file matching no call (DROP)
+    reason: str = REASON_MERGE
 
     def describe(self) -> str:
         """One line for logs and the cleanup script."""
         notification = _brief(self.notification) if self.notification is not None else "none"
-        return f"{self.action}: notification {notification}  <->  cube {_brief(self.cube)}"
+        return f"{self.action} ({self.reason}): notification {notification}  <->  cube {_brief(self.cube)}"
 
 
 def _brief(c: models.Call) -> str:
@@ -97,6 +126,11 @@ def _brief(c: models.Call) -> str:
 def is_answered(call: models.Call) -> bool:
     """Talk time, and not a missed/rejected/blocked call."""
     return (call.duration_sec or 0) > 0 and not is_no_recording_direction(call.direction)
+
+
+def is_empty(cube: models.Call) -> bool:
+    """A Cube call with no audio to give: 0 s, or stored as not_needed."""
+    return (cube.duration_sec or 0) <= 0 or cube.recording_status == "not_needed"
 
 
 def _gap(a: models.Call, b: models.Call) -> timedelta:
@@ -170,24 +204,41 @@ def find_pairs(db: Session, device_id: str, cube_calls: list[models.Call], *, lo
         if key:
             by_name.setdefault(key, []).append(n)
 
+    # Cube files with a stored recording go first, then the longest: of several
+    # matching one answered call, that one is merged.
+    with_audio = {x.id for x in cube_calls if x.recording_status in _CARRIED_STATUSES}
+    with_audio |= {cid for (cid,) in db.query(models.Recording.call_id)
+                   .filter(models.Recording.call_id.in_([x.id for x in cube_calls]))}
+    ordered = sorted(cube_calls, key=lambda x: (x.id not in with_audio, -(x.duration_sec or 0),
+                                                x.started_at, x.id))
+
+    def closest(calls, cube):
+        return min(calls, key=lambda n: (_gap(n, cube), n.id))
+
     pairs = []
-    for cube in cube_calls:
+    for cube in ordered:
         candidates = [n for n in by_name.get(contact_name_key(cube.contact_name), [])
                       if n.started_at is not None and _in_time(n, cube)]
         if not candidates:
             if (cube.duration_sec or 0) < SHORT_CUBE_SEC:
-                pairs.append(Pair(DROP, cube, None))
+                pairs.append(Pair(DROP, cube, None, REASON_SHORT_UNMATCHED))
             continue
         answered = [n for n in candidates if is_answered(n)]
+        if is_empty(cube):  # never merged: it has nothing to give the call
+            pairs.append(Pair(DROP, cube, closest(answered or candidates, cube), REASON_EMPTY))
+            continue
         free = [n for n in answered if n.id not in taken]
         if free:
-            best = min(free, key=lambda n: (_gap(n, cube), n.id))
+            best = closest(free, cube)
             taken.add(best.id)
-            pairs.append(Pair(MERGE, cube, best))
+            pairs.append(Pair(MERGE, cube, best, REASON_MERGE))
         elif answered:
-            pairs.append(Pair(KEEP, cube, min(answered, key=lambda n: (_gap(n, cube), n.id))))
+            pairs.append(Pair(KEEP, cube, closest(answered, cube), REASON_HAS_RECORDING))
+        elif (cube.duration_sec or 0) > MAX_RINGING_SEC:  # too long to be sure it is ringing
+            pairs.append(Pair(KEEP, cube, closest(candidates, cube), REASON_LONG_RINGING))
         else:  # only unanswered calls: ringing
-            pairs.append(Pair(DROP, cube, min(candidates, key=lambda n: (_gap(n, cube), n.id))))
+            pairs.append(Pair(DROP, cube, closest(candidates, cube), REASON_RINGING))
+    pairs.sort(key=lambda p: (p.cube.started_at, p.cube.id))
     return pairs
 
 
@@ -201,11 +252,19 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
         if p.action == MERGE:
             _merge(db, p.cube, p.notification)
             log.info("WhatsApp merge: %s", p.describe())
-        elif p.action == DROP and p.notification is None:
+        elif p.reason == REASON_SHORT_UNMATCHED:
             stale_keys += _drop(db, p.cube)
             log.warning(
                 "WhatsApp short Cube call dropped: cube call %s (%ss, %r) matched no call on device %s",
                 p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name, p.cube.device_id)
+        elif p.reason == REASON_EMPTY:
+            stale_keys += _drop(db, p.cube)
+            log.warning(
+                "WhatsApp empty Cube call dropped (never merged): cube call %s (%ss, rec=%s, %r) "
+                "matched notification call %s (%s, %ss, %r) on device %s",
+                p.cube.id, p.cube.duration_sec or 0, p.cube.recording_status, p.cube.contact_name,
+                p.notification.id, p.notification.direction, p.notification.duration_sec or 0,
+                p.notification.contact_name, p.cube.device_id)
         elif p.action == DROP:
             stale_keys += _drop(db, p.cube)
             # Grep for this: many long ones would mean the listener reports
@@ -213,6 +272,13 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
             log.warning(
                 "WhatsApp ringing dropped: cube call %s (%ss, %r) matched unanswered notification "
                 "call %s (%s, %ss, %r) on device %s",
+                p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name,
+                p.notification.id, p.notification.direction, p.notification.duration_sec or 0,
+                p.notification.contact_name, p.cube.device_id)
+        elif p.reason == REASON_LONG_RINGING:
+            log.warning(
+                "WhatsApp long Cube recording on unanswered call, kept (undecided): cube call %s "
+                "(%ss, %r) matched unanswered notification call %s (%s, %ss, %r) on device %s",
                 p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name,
                 p.notification.id, p.notification.direction, p.notification.duration_sec or 0,
                 p.notification.contact_name, p.cube.device_id)

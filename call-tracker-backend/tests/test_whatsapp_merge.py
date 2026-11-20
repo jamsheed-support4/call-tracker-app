@@ -167,9 +167,9 @@ def test_both_in_one_batch(api, agent):
     assert row.client_key == "n1"
 
 
-def test_late_zero_second_notification_drops_even_a_long_cube_call(api, agent):
+def test_late_zero_second_notification_drops_a_ringing_cube_call_up_to_90_s(api, agent):
     # The app only sends finished calls: a 0 s notification call is final.
-    batch(api, agent, [cube("cube-1", duration=118)])
+    batch(api, agent, [cube("cube-1", duration=90)])
     res = batch(api, agent, [notif("n1", direction="outgoing", duration=0)])
     assert res["duplicates_skipped"] == 0  # the dropped Cube call came in an earlier batch
     [row] = wa_rows(agent.id)
@@ -294,9 +294,9 @@ def test_phone_calls_are_untouched(api, agent):
 
 # ---------- unanswered notification calls ----------
 
-@pytest.mark.parametrize("cube_seconds", [3, 5, 37, 300])
+@pytest.mark.parametrize("cube_seconds", [3, 5, 37, 90])
 @pytest.mark.parametrize("direction", ["missed", "outgoing", "rejected", "incoming"])
-def test_cube_call_of_an_unanswered_call_is_dropped_whatever_its_length(api, agent, direction, cube_seconds):
+def test_cube_call_of_an_unanswered_call_is_dropped_up_to_90_s(api, agent, direction, cube_seconds):
     batch(api, agent, [notif("n1", direction=direction, duration=0)])
     res = batch(api, agent, [cube("cube-1", duration=cube_seconds)])
     assert res == {"received": 1, "need_recording": [], "duplicates_skipped": 1, "need_recording_keys": []}
@@ -326,6 +326,65 @@ def test_ringing_recording_dropped_when_the_unanswered_notification_comes_late(
     # One log line with both ids, the contact name and the Cube duration.
     [line] = [r.getMessage() for r in caplog.records if "WhatsApp ringing dropped" in r.getMessage()]
     assert cube_row.id in line and row.id in line and f"({cube_seconds}s" in line and CUBE_NAME in line
+
+
+SUMY_NOTIF = "0072/2111/SUMY (ASTRAL)"
+SUMY_CUBE = "0072_2111_SUMY (ASTRAL)"
+
+
+@pytest.mark.parametrize("order", ["notification_first", "cube_first"])
+@pytest.mark.parametrize("cube_seconds", [91, 2910])
+def test_long_cube_recording_on_an_unanswered_call_is_kept_undecided(
+        api, agent, fake_storage, caplog, order, cube_seconds):
+    # Production: missed '0072/2111/SUMY (ASTRAL)' with a 2910 s Cube file.
+    # WhatsApp rings ~45 s: that long a file is not ringing we can be sure of.
+    n = notif("n1", direction="missed", duration=0, name=SUMY_NOTIF)
+    c = cube("cube-1", duration=cube_seconds, name=SUMY_CUBE)
+    with caplog.at_level(logging.WARNING, logger="app.services.whatsapp_merge"):
+        if order == "notification_first":
+            batch(api, agent, [n])
+            res = batch(api, agent, [c])
+            assert res["duplicates_skipped"] == 0 and res["need_recording_keys"] == ["cube-1"]
+            assert upload(api, agent, "cube-1").status_code == 200
+        else:
+            batch(api, agent, [c])
+            assert upload(api, agent, "cube-1").status_code == 200
+            batch(api, agent, [n])
+    rows = wa_rows(agent.id)
+    assert {r.client_key for r in rows} == {"n1", "cube-1"}
+    cube_row = next(r for r in rows if r.client_key == "cube-1")
+    assert cube_row.recording_status == "uploaded"
+    assert recording_of(cube_row.id).storage_key in fake_storage.files
+    assert aliases() == []
+    lines = [r.getMessage() for r in caplog.records
+             if "long Cube recording on unanswered call" in r.getMessage()]
+    assert lines and cube_row.id in lines[0] and f"({cube_seconds}s" in lines[0] and SUMY_CUBE in lines[0]
+    assert not [r for r in caplog.records if "ringing dropped" in r.getMessage()]
+
+
+SWAPNA_NOTIF = "657/2023 Swapna"
+SWAPNA_CUBE = "657_2023 Swapna"
+
+
+@pytest.mark.parametrize("order", ["one_batch", "empty_first", "empty_last"])
+def test_empty_cube_file_is_never_merged_the_recorded_one_is(api, agent, caplog, order):
+    # Production: answered '657/2023 Swapna' (149 s) matched a 0 s file and a 69 s file.
+    n = notif("n1", duration=149, name=SWAPNA_NOTIF)
+    empty = cube("cube-0", duration=0, start=2, name=SWAPNA_CUBE)
+    full = cube("cube-69", duration=69, start=4, name=SWAPNA_CUBE)
+    with caplog.at_level(logging.WARNING, logger="app.services.whatsapp_merge"):
+        if order == "one_batch":
+            batch(api, agent, [n, empty, full])
+        elif order == "empty_first":
+            batch(api, agent, [n, empty])
+            batch(api, agent, [full])
+        else:
+            batch(api, agent, [n, full])
+            batch(api, agent, [empty])
+    [row] = wa_rows(agent.id)
+    assert row.client_key == "n1" and row.duration_sec == 149
+    assert aliases() == [("cube-69", row.id)]
+    assert [r for r in caplog.records if "empty Cube call dropped" in r.getMessage()]
 
 
 def test_answered_notification_wins_over_an_unanswered_one(api, agent):
@@ -441,6 +500,49 @@ def test_cleanup_script_dry_run_then_apply(api, agent, new_agent, fake_storage):
 
     # An old app still uploading under the merged key reaches the kept call.
     assert upload(api, agent, "c1", b"again").status_code == 200
+
+
+def test_cleanup_script_long_ringing_and_empty_files(agent, fake_storage):
+    from scripts import merge_whatsapp_duplicates as script
+
+    # SUMY: missed call, 2910 s Cube file -> KEEP (undecided), nothing deleted.
+    n1, c1 = _old_duplicate(agent, "n1", "c1", 0,
+                            notif_kw={"direction": "missed", "duration": 0, "contact_name": SUMY_NOTIF},
+                            cube_kw={"duration": 2910, "status": "uploaded", "contact_name": SUMY_CUBE},
+                            cube_offset=3)
+    fake_storage.files[f"{c1}.m4a"] = (b"long", "audio/mp4")
+    add_recording(c1, f"{c1}.m4a")
+    # Swapna: answered 149 s; a 0 s not_needed file and a 69 s recorded one.
+    n2, c2 = _old_duplicate(agent, "n2", "c2", 3600,
+                            notif_kw={"duration": 149, "contact_name": SWAPNA_NOTIF},
+                            cube_kw={"duration": 0, "status": "not_needed", "contact_name": SWAPNA_CUBE},
+                            cube_offset=2)
+    c3 = add_call(agent, channel="whatsapp", source="cube", client_key="c3", number=None,
+                  started_at=T0 + timedelta(seconds=3604), direction="unknown", duration=69,
+                  status="uploaded", contact_name=SWAPNA_CUBE)
+    fake_storage.files[f"{c3}.m4a"] = (b"swapna", "audio/mp4")
+    add_recording(c3, f"{c3}.m4a")
+    # Several files for one answered call: the recorded one wins over a longer one without audio.
+    n4, c4 = _old_duplicate(agent, "n4", "c4", 7200, cube_kw={"duration": 100}, cube_offset=1)
+    c5 = add_call(agent, channel="whatsapp", source="cube", client_key="c5", number=None,
+                  started_at=T0 + timedelta(seconds=7230), direction="unknown", duration=60,
+                  status="uploaded", contact_name=CUBE_NAME)
+    add_recording(c5, f"{c5}.m4a")
+
+    lines = []
+    totals = script.run(apply=False, out=lines.append)
+    assert (totals["merge"], totals["drop"], totals["keep"]) == (2, 1, 2)
+    text = "\n".join(lines)
+    assert "KEEP (undecided: long Cube recording on unanswered call (> 90 s))" in text and " 2910s" in text
+    assert "DROP (empty Cube file (0 s / no recording), never merged)" in text
+
+    totals = script.run(apply=True, out=lines.append)
+    assert (totals["merge"], totals["drop"], totals["keep"]) == (2, 1, 2)
+    assert {r.id for r in wa_rows(agent.id)} == {n1, c1, n2, n4, c4}
+    assert f"{c1}.m4a" in fake_storage.files and recording_of(c1) is not None   # SUMY untouched
+    assert recording_of(n2).storage_key == f"{c3}.m4a"                          # Swapna got the 69 s file
+    assert recording_of(n4).storage_key == f"{c5}.m4a"                          # recorded one first
+    assert sorted(aliases()) == sorted([("c3", n2), ("c5", n4)])
 
 
 def test_cleanup_script_agent_filter(agent, new_agent):
