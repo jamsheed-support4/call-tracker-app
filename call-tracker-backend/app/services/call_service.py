@@ -28,6 +28,7 @@ from app.core.constants import (
 )
 from app.core.phone import normalize_phone
 from app.services.device_service import DEVICE_NOT_ACTIVE
+from app.services import whatsapp_merge
 from app.services.missed_callbacks import phone_key
 from app.services.errors import Forbidden, NotFound, Unauthorized, ValidationFailed
 from app.services.validation import canonical_uuid
@@ -159,6 +160,15 @@ def receive_batch(
     synced before (the key is the app's own id for the call). The same key on
     this device is the plain resend above, and other users are never checked.
 
+    And WhatsApp Cube-only calls are merged into the notification call of the
+    same real call on this device, whichever of the two arrives first, or
+    dropped as Cube recording the ringing of an unanswered call
+    (services/whatsapp_merge.py). A merged Cube call's key is an alias of the
+    kept call: a resend of it is skipped, and while the kept call wants its
+    recording the key is in need_recording_keys, so an old app uploads the
+    Cube file under it (recording_service resolves the alias). Merged and
+    dropped Cube calls sent in this batch count in duplicates_skipped.
+
     Raises Unauthorized(DEVICE_NOT_ACTIVE) for a device row that a newer
     pairing has replaced (only tokens without device claims get this far).
 
@@ -192,18 +202,41 @@ def receive_batch(
     if not rows:
         return BatchResult(received=0, need_recording=[])
 
-    skipped = _stored_on_other_devices(db, user_id, device_id, rows)
+    # WhatsApp keys of Cube calls merged into another call (whatsapp_merge):
+    # never stored again; asked for below when the kept call wants a recording.
+    aliases = whatsapp_merge.alias_targets(db, user_id, device_id, {
+        r["client_key"] for r in rows if r["channel"] == CHANNEL_WHATSAPP and r["client_key"]})
+    aliased = {i for i, r in enumerate(rows) if r["channel"] == CHANNEL_WHATSAPP and r["client_key"] in aliases}
+    skipped = set(aliased)
+    skipped |= _stored_on_other_devices(db, user_id, device_id, rows)
     skipped |= _whatsapp_key_on_other_devices(db, user_id, device_id, rows)
     skipped |= _same_call_stored(db, user_id, device_id, rows, skipped)
     new_rows = [r for i, r in enumerate(rows) if i not in skipped]
+    merged_keys: set[str] = set()
+    stale_recordings: list[str] = []
     if new_rows:
         stmt = pg_insert(models.Call).values(new_rows).on_conflict_do_nothing(constraint="uq_device_call")
         db.execute(stmt)
         _gain_talk_time(db, device_id, new_rows)
+        # Cube-only calls that are the same call as a notification call
+        # (either may be the one just sent): merged, or dropped as ringing.
+        pairs, stale_recordings = whatsapp_merge.reconcile_batch(db, device_id, new_rows)
+        merged_keys = {p.cube.client_key for p in pairs if p.action != whatsapp_merge.KEEP}
     db.commit()
+    whatsapp_merge.delete_stored(stale_recordings)
+
+    # A sent Cube call merged away now (or before) counts as skipped.
+    for i, r in enumerate(rows):
+        if i not in skipped and r["channel"] == CHANNEL_WHATSAPP and r["client_key"] in merged_keys:
+            skipped.add(i)
+    aliases = whatsapp_merge.alias_targets(db, user_id, device_id, {
+        r["client_key"] for r in rows if r["channel"] == CHANNEL_WHATSAPP and r["client_key"]})
+    # Their keys are asked for while the kept call (on this device) still wants
+    # its recording: old app versions upload the Cube file under the Cube key.
+    alias_wanted = _aliases_wanting_recording(db, device_id, aliases)
 
     # Skipped calls are never asked for: the call is stored under another row.
-    client_ids = [r["client_call_id"] for r in new_rows]
+    client_ids = [r["client_call_id"] for i, r in enumerate(rows) if i not in skipped]
     wanted = {
         cid: (channel, key) for cid, channel, key in db.query(
             models.Call.client_call_id, models.Call.channel, models.Call.client_key,
@@ -215,8 +248,12 @@ def receive_batch(
         )
     }
     need_recording, need_keys = [], []
-    for cid in client_ids:  # batch order, as before
-        if cid not in wanted:
+    for i, r in enumerate(rows):  # batch order, as before
+        cid = r["client_call_id"]
+        if r["channel"] == CHANNEL_WHATSAPP and r["client_key"] in alias_wanted:
+            need_keys.append(r["client_key"])
+            continue
+        if i in skipped or cid not in wanted:
             continue
         channel, key = wanted[cid]
         if channel == CHANNEL_WHATSAPP:
@@ -229,6 +266,24 @@ def receive_batch(
         duplicates_skipped=len(skipped),
         need_recording_keys=need_keys,
     )
+
+
+def _aliases_wanting_recording(db: Session, device_id: str, aliases: dict[str, tuple[str, str]]) -> set[str]:
+    """The aliased keys (whatsapp_merge.alias_targets) whose alias is on this
+    device and whose kept call still wants its recording."""
+    call_ids = {call_id for alias_device, call_id in aliases.values() if alias_device == device_id}
+    if not call_ids:
+        return set()
+    wanting = {
+        cid for (cid,) in db.query(models.Call.id).filter(
+            models.Call.id.in_(call_ids),
+            models.Call.duration_sec > 0,
+            models.Call.recording_status.notin_(RECORDING_NOT_WANTED_STATUSES),
+            wants_recording_sql(models.Call),
+        )
+    }
+    return {key for key, (alias_device, call_id) in aliases.items()
+            if alias_device == device_id and call_id in wanting}
 
 
 def _stored_on_other_devices(db: Session, user_id: str, device_id: str, rows: list[dict]) -> set[int]:
@@ -467,15 +522,69 @@ def list_calls(
 
     q = filters.apply(db.query(models.Call))
     total = q.order_by(None).count()
-    # joinedload pulls each call's user in the same query (no N+1 for agent_name).
+    # joinedload pulls each call's user and device in the same query (no N+1
+    # for agent_name and recording_state).
     rows = (
-        q.options(joinedload(models.Call.user))
+        q.options(joinedload(models.Call.user), joinedload(models.Call.device))
         .order_by(*call_order(sort_by, sort_dir))
         .limit(limit)
         .offset(offset)
         .all()
     )
     return rows, total
+
+
+# ---------- recording state shown on the dashboard ----------
+
+# What the dashboard's Recording column shows (CallOut.recording_state):
+RECORDING_UPLOADED = "uploaded"          # the player
+RECORDING_PENDING = "pending"            # "Pending": still expected
+RECORDING_NONE_EXPECTED = "no_recording" # "No recording": won't come
+RECORDING_NOT_FOUND = "not_found"
+RECORDING_TOO_LARGE = "too_large"
+RECORDING_NO_BADGE = "none"              # nothing to show: no talk time / missed
+# A WhatsApp call's Cube recording counts as on its way this long after the call ends.
+WHATSAPP_PENDING_FOR = timedelta(minutes=30)
+
+
+def _whatsapp_recording_on(call: models.Call) -> bool:
+    sources = call.device.recording_sources if call.device is not None else None
+    return bool(isinstance(sources, dict) and sources.get("whatsapp_recording") is True)
+
+
+def recording_state(call: models.Call, now: datetime) -> str:
+    """The call's recording as the dashboard shows it.
+
+    Phone calls, from recording_status as before: none (not_needed, or a
+    missed/rejected/blocked call without audio), not_found, too_large,
+    uploaded, else pending.
+
+    WhatsApp calls: uploaded always plays. Unanswered (no talk time, or
+    missed/rejected/blocked): none. too_large stays. Otherwise "pending" only
+    while it can still come: the call's device reports WhatsApp recording on
+    (recording_sources.whatsapp_recording) and the call ended less than
+    WHATSAPP_PENDING_FOR ago; after that, "no_recording". (The backend never
+    hears that Cube made no recording, so a WhatsApp call would otherwise be
+    pending forever.)
+    """
+    status = call.recording_status
+    if status == "uploaded":
+        return RECORDING_UPLOADED
+    if call.channel != CHANNEL_WHATSAPP:
+        if status == "not_needed" or is_no_recording_direction(call.direction):
+            return RECORDING_NO_BADGE
+        if status in (RECORDING_NOT_FOUND, RECORDING_TOO_LARGE):
+            return status
+        return RECORDING_PENDING
+    duration = call.duration_sec or 0
+    if duration <= 0 or is_no_recording_direction(call.direction):
+        return RECORDING_NO_BADGE
+    if status == RECORDING_TOO_LARGE:
+        return RECORDING_TOO_LARGE
+    if (status in (None, "pending") and call.started_at is not None and _whatsapp_recording_on(call)
+            and now - (call.started_at + timedelta(seconds=duration)) < WHATSAPP_PENDING_FOR):
+        return RECORDING_PENDING
+    return RECORDING_NONE_EXPECTED
 
 
 # ---------- CSV export ----------

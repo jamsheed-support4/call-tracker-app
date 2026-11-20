@@ -492,7 +492,8 @@ def test_health_coverage_split_by_channel(api, admin, new_agent):
     add_call(a, "incoming", duration=60, created_at=old)  # phone: missing
     add_call(a, "incoming", duration=60, status="uploaded", created_at=old, channel="whatsapp", client_key="w1")
     add_call(a, "outgoing", duration=60, created_at=old, channel="whatsapp", client_key="w2")  # missing
-    add_call(a, "outgoing", duration=60, channel="whatsapp", client_key="w3")  # fresh: uploading
+    add_call(a, "outgoing", duration=60, channel="whatsapp", client_key="w3",
+             started_at=datetime.now(timezone.utc) - timedelta(minutes=5))  # ended < 30 min ago: uploading
     add_call(a, "unknown", duration=30, status="uploaded", created_at=old,
              channel="whatsapp", client_key="w4", source="cube")  # not an answered call
     add_call(a, "missed", duration=0, channel="whatsapp", client_key="w5")

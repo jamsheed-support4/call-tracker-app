@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.api.deps import get_db, require_admin
+from app.core import clock
 from app.core.constants import IST
 from app.db.session import SessionLocal
 from app.schemas.calls import CallOut, CallPage
@@ -50,10 +51,12 @@ def list_calls(
         )
     except ServiceError as e:
         raise _http_error(e) from e
+    now = clock.now()
     items = [
-        CallOut.model_validate(c).model_copy(
-            update={"agent_name": c.user.name if c.user else None}
-        )
+        CallOut.model_validate(c).model_copy(update={
+            "agent_name": c.user.name if c.user else None,
+            "recording_state": call_service.recording_state(c, now),
+        })
         for c in rows
     ]
     return CallPage(items=items, total=total)

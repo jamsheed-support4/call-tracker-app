@@ -15,6 +15,23 @@ const UPLOAD_GRACE_MS = 60 * 60 * 1000;
 export default function RecordingCell({ call }: { call: Call }) {
   // Read once per row mount, not on every render.
   const [mountedAt] = useState(() => Date.now());
+  // The backend's verdict (WhatsApp: "pending" only while the phone records
+  // WhatsApp calls and the call ended under 30 minutes ago).
+  switch (call.recording_state) {
+    case "uploaded":
+      return <RecordingPlayer call={call} />;
+    case "pending":
+      return <Badge tone="warning">Pending</Badge>;
+    case "no_recording":
+      return <Badge>No recording</Badge>;
+    case "not_found":
+      return <Badge tone="danger">Not found</Badge>;
+    case "too_large":
+      return <Badge tone="danger">Too large</Badge>;
+    case "none":
+      return <span className="text-body text-muted">—</span>;
+  }
+  // Older backends without recording_state:
   const whatsapp = call.channel === "whatsapp";
   if (call.recording_status === "not_needed" || (isNoRecordingCall(call) && call.recording_status !== "uploaded"))
     return <span className="text-body text-muted">—</span>;

@@ -81,6 +81,9 @@ class CallOut(BaseModel):
     agent_name: Optional[str] = None
     channel: str = CHANNEL_PHONE            # phone / whatsapp
     source: Optional[str] = None            # WhatsApp: notification / cube
+    # What the dashboard's Recording column shows (call_service.recording_state):
+    # uploaded / pending / no_recording / not_found / too_large / none.
+    recording_state: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

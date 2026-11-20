@@ -15,7 +15,11 @@ export type Call = {
   // Derived by the backend: "unanswered" for an outgoing call with 0 s, otherwise
   // the direction (trimmed, lower-case). Absent from older backends.
   outcome?: string;
+  // What the Recording column shows, decided by the backend. Absent from older backends.
+  recording_state?: RecordingState;
 };
+
+export type RecordingState = "uploaded" | "pending" | "no_recording" | "not_found" | "too_large" | "none";
 
 // The outcome values the calls list and export can filter on.
 export type Outcome = "unanswered";

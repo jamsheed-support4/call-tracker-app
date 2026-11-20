@@ -1,0 +1,298 @@
+"""Merging a Cube-only WhatsApp call into the notification call of the same
+real call.
+
+Up to app v1.3.1 a contact name with "/" (WhatsApp "0016/2118 Lija James",
+Cube's file "0016_2118 Lija James") never matched on the phone, so one answered
+WhatsApp call became two rows: the notification call (no recording) and a
+Cube-only fallback call (source 'cube', direction 'unknown') carrying the
+recording. The app also never merges a notification that arrives more than 5
+minutes after Cube's file. This module is the server's safety net for both,
+used by /calls/batch (call_service.receive_batch) and by
+scripts/merge_whatsapp_duplicates.py, with the same rules:
+
+A Cube-only call and a notification call on the SAME device row are the same
+call when their contact names match (core.contact_names.same_contact_name) and
+they start at most MATCH_WINDOW apart. Then:
+
+- The notification call was answered (talk time, not missed/rejected/blocked)
+  and has no recording yet: MERGE. The notification call keeps its type,
+  direction and duration (and gets the Cube call's number if it had none); the
+  Cube call's recording (or its too_large status) moves to it; the Cube row is
+  deleted, and a CallKeyAlias maps the Cube call's client_key to the kept
+  call, so the phone that made it can still resend it (skipped) and upload its
+  recording under that key (attached to the kept call). Of several matching
+  notification calls the closest in time wins; each takes one Cube call.
+- Only unanswered notification calls match (0 s, or missed/rejected/blocked):
+  never merged. A Cube recording shorter than RINGING_MAX_SEC is Cube recording
+  the ringing: the Cube call is DROPPED (deleted with its recording, no alias).
+  A longer one is KEPT as its own call, with a warning logged.
+
+Every deletion is a real DELETE, so list, stats, CSV export, health and
+/integrations/calls never see the merged-away row.
+"""
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Optional
+
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app import models
+from app.core.constants import (
+    CHANNEL_WHATSAPP, is_cube_only_sql, is_no_recording_direction,
+)
+from app.core.contact_names import contact_name_key
+
+log = logging.getLogger(__name__)
+
+# Notification and Cube call start at most this far apart.
+MATCH_WINDOW = timedelta(minutes=3)
+# A Cube recording shorter than this, matching an unanswered call, is ringing.
+RINGING_MAX_SEC = 5
+
+SOURCE_NOTIFICATION = "notification"
+
+MERGE = "merge"   # Cube call merged into the notification call
+DROP = "drop"     # Cube call deleted: ringing of an unanswered call
+KEEP = "keep"     # Cube call kept: matches only an unanswered call, but is long
+
+# recording_status values carried from the Cube call to the kept call.
+_CARRIED_STATUSES = ("uploaded", "too_large")
+
+
+@dataclass
+class Pair:
+    action: str                  # MERGE / DROP / KEEP
+    cube: models.Call
+    notification: models.Call
+
+    def describe(self) -> str:
+        """One line for logs and the cleanup script."""
+        return (f"{self.action}: notification {_brief(self.notification)}  <->  cube {_brief(self.cube)}")
+
+
+def _brief(c: models.Call) -> str:
+    started = c.started_at.isoformat(timespec="seconds") if c.started_at else "?"
+    return (f"{c.id} [{started}, {c.direction}, {c.duration_sec or 0}s, rec={c.recording_status}] "
+            f"{c.contact_name!r}")
+
+
+def is_answered(call: models.Call) -> bool:
+    """Talk time, and not a missed/rejected/blocked call."""
+    return (call.duration_sec or 0) > 0 and not is_no_recording_direction(call.direction)
+
+
+def _gap(a: models.Call, b: models.Call) -> timedelta:
+    return abs(a.started_at - b.started_at)
+
+
+def _windows(times: Iterable[datetime]) -> list[tuple[datetime, datetime]]:
+    """[t - MATCH_WINDOW, t + MATCH_WINDOW] around each time, overlaps joined."""
+    out: list[list[datetime]] = []
+    for t in sorted(times):
+        lo, hi = t - MATCH_WINDOW, t + MATCH_WINDOW
+        if out and lo <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], hi)
+        else:
+            out.append([lo, hi])
+    return [(lo, hi) for lo, hi in out]
+
+
+def _in_windows(column, windows):
+    return or_(*(column.between(lo, hi) for lo, hi in windows))
+
+
+def _cube_calls_q(db: Session, device_id: str):
+    c = models.Call
+    return db.query(c).filter(
+        c.device_id == device_id,
+        is_cube_only_sql(c.channel, c.source, c.direction),
+        c.started_at.isnot(None),
+    )
+
+
+def find_pairs(db: Session, device_id: str, cube_calls: list[models.Call], *, lock: bool = False) -> list[Pair]:
+    """What to do with each of these Cube-only calls (all on device_id) that
+    matches a notification call on the same device (see the module doc).
+    Cube calls matching nothing are left out. lock=True takes row locks on the
+    notification calls (and the caller should have locked the Cube calls)."""
+    cube_calls = sorted((c for c in cube_calls if c.started_at is not None),
+                        key=lambda c: (c.started_at, c.id))
+    if not cube_calls:
+        return []
+    c = models.Call
+    q = db.query(c).filter(
+        c.device_id == device_id,
+        c.channel == CHANNEL_WHATSAPP,
+        c.source == SOURCE_NOTIFICATION,
+        _in_windows(c.started_at, _windows(x.started_at for x in cube_calls)),
+    )
+    if lock:
+        q = q.with_for_update().populate_existing()
+    notifications = q.all()
+    if not notifications:
+        return []
+    ids = [n.id for n in notifications]
+    # A notification call that has a recording, or already took a Cube call, takes no other.
+    taken = {cid for (cid,) in db.query(models.Recording.call_id).filter(models.Recording.call_id.in_(ids))}
+    taken |= {cid for (cid,) in db.query(models.CallKeyAlias.call_id).filter(models.CallKeyAlias.call_id.in_(ids))}
+    taken |= {n.id for n in notifications if n.recording_status == "uploaded"}
+    by_name: dict[str, list[models.Call]] = {}
+    for n in notifications:
+        key = contact_name_key(n.contact_name)
+        if key:
+            by_name.setdefault(key, []).append(n)
+
+    pairs = []
+    for cube in cube_calls:
+        candidates = [n for n in by_name.get(contact_name_key(cube.contact_name), [])
+                      if n.started_at is not None and _gap(n, cube) <= MATCH_WINDOW]
+        if not candidates:
+            continue
+        answered = [n for n in candidates if is_answered(n) and n.id not in taken]
+        if answered:
+            best = min(answered, key=lambda n: (_gap(n, cube), n.id))
+            taken.add(best.id)
+            pairs.append(Pair(MERGE, cube, best))
+            continue
+        unanswered = [n for n in candidates if not is_answered(n)]
+        if unanswered:
+            best = min(unanswered, key=lambda n: (_gap(n, cube), n.id))
+            action = DROP if (cube.duration_sec or 0) < RINGING_MAX_SEC else KEEP
+            pairs.append(Pair(action, cube, best))
+    return pairs
+
+
+def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
+    """Carry out MERGE and DROP pairs (KEEP only logs a warning) in the
+    caller's transaction (flushed, not committed). Returns the storage keys of
+    dropped recordings: delete them from storage after the commit
+    (delete_stored)."""
+    stale_keys = []
+    for p in pairs:
+        if p.action == MERGE:
+            _merge(db, p.cube, p.notification)
+            log.info("WhatsApp merge: %s", p.describe())
+        elif p.action == DROP:
+            stale_keys += _drop(db, p.cube)
+            log.info("WhatsApp merge: %s", p.describe())
+        else:
+            log.warning("WhatsApp merge: Cube call kept, its notification call is unanswered "
+                        "but the recording is %ss: %s", p.cube.duration_sec, p.describe())
+    db.flush()
+    return stale_keys
+
+
+def _merge(db: Session, cube: models.Call, kept: models.Call) -> None:
+    rec = db.query(models.Recording).filter(models.Recording.call_id == cube.id).first()
+    if rec is not None:
+        rec.call_id = kept.id
+        kept.recording_status = "uploaded"
+    elif cube.recording_status in _CARRIED_STATUSES:
+        kept.recording_status = cube.recording_status
+    if not kept.phone_number and cube.phone_number:
+        kept.phone_number = cube.phone_number
+        kept.phone_normalized = cube.phone_normalized
+    # Any alias that pointed at the Cube call (none expected) follows it.
+    db.query(models.CallKeyAlias).filter(models.CallKeyAlias.call_id == cube.id).update(
+        {models.CallKeyAlias.call_id: kept.id}, synchronize_session=False)
+    db.add(models.CallKeyAlias(
+        device_id=cube.device_id,
+        client_key=cube.client_key,
+        call_id=kept.id,
+        merged_started_at=cube.started_at,
+        merged_duration_sec=cube.duration_sec,
+        merged_contact_name=cube.contact_name,
+    ))
+    db.flush()  # the recording points at the kept call before the Cube row goes
+    db.delete(cube)
+
+
+def _drop(db: Session, cube: models.Call) -> list[str]:
+    keys = []
+    rec = db.query(models.Recording).filter(models.Recording.call_id == cube.id).first()
+    if rec is not None:
+        if rec.storage_key:
+            keys.append(rec.storage_key)
+        db.delete(rec)
+        db.flush()
+    db.delete(cube)
+    return keys
+
+
+def delete_stored(keys: list[str]) -> None:
+    """Remove dropped recordings from storage, after the commit. A failure only
+    leaves an orphan file: logged, never raised."""
+    if not keys:
+        return
+    from app import storage
+    store = storage.get_storage()
+    for key in keys:
+        try:
+            store.delete(key)
+        except Exception:
+            log.exception("Could not delete dropped recording %s from storage", key)
+
+
+def reconcile_batch(db: Session, device_id: str, rows: list[dict]) -> tuple[list[Pair], list[str]]:
+    """After /calls/batch stored rows (dicts as call_service builds them) on
+    device_id: find and apply the pairs involving them, i.e. their Cube-only
+    calls, and Cube-only calls near their notification calls. Returns the
+    applied pairs and the storage keys to delete after the commit."""
+    wa = [r for r in rows if r.get("channel") == CHANNEL_WHATSAPP and r.get("started_at") is not None]
+    cube_keys = {r["client_key"] for r in wa if r.get("source") == "cube"}
+    notif_times = [r["started_at"] for r in wa if r.get("source") == SOURCE_NOTIFICATION]
+    conditions = []
+    if cube_keys:
+        conditions.append(models.Call.client_key.in_(cube_keys))
+    if notif_times:
+        conditions.append(_in_windows(models.Call.started_at, _windows(_aware(t) for t in notif_times)))
+    if not conditions:
+        return [], []
+    cubes = _cube_calls_q(db, device_id).filter(or_(*conditions)).with_for_update().populate_existing().all()
+    pairs = find_pairs(db, device_id, cubes, lock=True)
+    return pairs, apply_pairs(db, pairs)
+
+
+def reconcile_device(db: Session, device_id: str, *, apply: bool) -> tuple[list[Pair], list[str]]:
+    """Every pair on one device row (the cleanup script). With apply=False
+    nothing is changed and no storage keys are returned."""
+    cubes = _cube_calls_q(db, device_id)
+    if apply:
+        cubes = cubes.with_for_update().populate_existing()
+    pairs = find_pairs(db, device_id, cubes.all(), lock=apply)
+    return pairs, (apply_pairs(db, pairs) if apply else [])
+
+
+def _aware(t: datetime) -> datetime:
+    # A naive time from the batch is read as UTC, as everywhere in call_service.
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def alias_targets(db: Session, user_id: str, device_id: str, keys: set[str]) -> dict[str, tuple[str, str]]:
+    """client_key -> (alias device_id, call_id) for these keys aliased on any
+    of the user's device rows; device_id's own alias wins over another row's."""
+    if not keys:
+        return {}
+    a = models.CallKeyAlias
+    rows = (
+        db.query(a.client_key, a.device_id, a.call_id)
+        .join(models.Device, models.Device.id == a.device_id)
+        .filter(models.Device.user_id == user_id, a.client_key.in_(keys))
+    )
+    out: dict[str, tuple[str, str]] = {}
+    for key, alias_device, call_id in rows:
+        if key not in out or alias_device == device_id:
+            out[key] = (alias_device, call_id)
+    return out
+
+
+def resolve_alias(db: Session, device_id: str, client_key: str) -> Optional[models.Call]:
+    """The call a merged-away Cube call's key on this device now means, or None."""
+    return (
+        db.query(models.Call)
+        .join(models.CallKeyAlias, models.CallKeyAlias.call_id == models.Call.id)
+        .filter(models.CallKeyAlias.device_id == device_id, models.CallKeyAlias.client_key == client_key)
+        .first()
+    )

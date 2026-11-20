@@ -25,8 +25,8 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.core import config
-from app.core.constants import RECORDING_NOT_WANTED_STATUSES, wants_recording_sql
-from app.services import audio_convert, device_service
+from app.core.constants import RECORDING_NOT_WANTED_STATUSES, WHATSAPP_CLIENT_CALL_ID_PREFIX, wants_recording_sql
+from app.services import audio_convert, device_service, whatsapp_merge
 from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable
 from app.services.validation import canonical_uuid
 from app import storage
@@ -97,6 +97,11 @@ def upload_recording(
         )
         .first()
     )
+    if not call and client_call_id.startswith(WHATSAPP_CLIENT_CALL_ID_PREFIX):
+        # A Cube-only call merged into its notification call: the phone still
+        # uploads under the Cube call's key (whatsapp_merge).
+        call = whatsapp_merge.resolve_alias(
+            db, device_id, client_call_id[len(WHATSAPP_CLIENT_CALL_ID_PREFIX):])
     if not call:
         raise NotFound(CALL_NOT_FOUND)
     # Only the agent the call is attributed to may attach (or replace) its audio.
