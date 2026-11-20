@@ -52,10 +52,9 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0004_calls_channel`;
-  `0005_agent_status_and_alerts` (new tables `agent_status_checks`,
-  `agent_offline_episodes`, `alerts`) is on branch
-  `feature/health-office-hours` and applies when that branch is merged.
+  applies it to production. Head on `main`: `0005_agent_status_and_alerts`;
+  `0006_call_key_aliases` (new table `call_key_aliases`) is on branch
+  `feature/whatsapp-merge-duplicates` and applies when that branch is merged.
 
 ## How key things work (don't reinvent these)
 
@@ -82,6 +81,21 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   413 and the call is marked `too_large`: nothing is stored, and the call
   drops out of `/recordings/pending` and `need_recording` so the phone stops
   retrying (a later upload under the limit still succeeds).
+- **WhatsApp duplicate merge:** apps up to v1.3.1 stored one answered
+  WhatsApp call twice when the contact name had symbols ("0016/2118 X" vs
+  Cube's "0016_2118 X"): the notification call plus a Cube-only fallback call
+  (source 'cube', direction 'unknown') with the recording.
+  `app/services/whatsapp_merge.py` merges them in `/calls/batch`, whichever
+  arrives first: same device row, names equal by `core/contact_names.py`
+  (same rules as the app's `ContactNames.key()`; phone-number names compare by
+  digits), starts ≤ 3 min apart. Answered notification without a recording →
+  it keeps its type/direction/duration, gets the recording, the Cube row is
+  **deleted** and its key saved in `call_key_aliases` (a resend is skipped; its
+  key stays in `need_recording_keys` while the kept call wants audio, and
+  `/recordings/upload` resolves it, so old APKs keep working). Unanswered
+  notification → a Cube recording < 5 s is ringing and dropped, a longer one is
+  kept with a warning. Existing pairs: `scripts/merge_whatsapp_duplicates.py`
+  (dry run by default, `--apply` after a backup).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
   body — tamper-proof.
@@ -196,11 +210,16 @@ that way.
   15-minute WorkManager heartbeat is what makes the 30-minute Offline rule
   work; Doze / OEM battery savers can delay it, so phones need battery
   "Unrestricted".
-- WhatsApp recordings: have the backend (or the app) mark recordings
-  `not_found` when Cube never produced one. Today they stay `pending`, so the
-  dashboard's `RecordingCell` shows "—" (no recording) for WhatsApp calls
-  still pending 1 hour after they ended (a frontend rule);
-  drop that rule once `not_found` is set.
+- WhatsApp recordings: the backend never hears that Cube made no recording,
+  so those calls stay `pending` in the DB. `/admin/calls` returns a derived
+  `recording_state` (`call_service.recording_state`): a WhatsApp call is
+  "pending" only while its device reports `whatsapp_recording` on and it
+  ended < 30 min ago, then "no_recording"; unanswered → "none". The
+  dashboard's `RecordingCell` uses it (the old 1-hour rule is kept only as a
+  fallback for older backends). `/admin/health` WhatsApp coverage follows the
+  same rule: a call without audio counts as missing only if its device reports
+  `whatsapp_recording` on, it has talk time and it ended > 30 min ago
+  (younger = uploading); "No recording"/unanswered calls are left out.
 
 
 ## Git workflow

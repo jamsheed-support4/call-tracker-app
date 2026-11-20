@@ -37,6 +37,9 @@ MAX_DAYS = 90
 WEEK = timedelta(days=7)
 
 RECORDING_GRACE = timedelta(hours=1)  # a pending call this fresh is still uploading, not missing
+# A WhatsApp call's Cube recording is still on its way this long after the call
+# ends (same rule as call_service.recording_state's "pending").
+WHATSAPP_GRACE = timedelta(minutes=30)
 
 
 def recording_badge(answered: int, recordings: int) -> str:
@@ -171,6 +174,23 @@ def agent_health(
             func.count(Call.id).filter(answered, uploading).label(f"{prefix}uploading"),
         ]
 
+    # WhatsApp: a call without a recording counts against coverage (missing)
+    # only when one was expected: its own device reports whatsapp_recording on,
+    # and it ended more than WHATSAPP_GRACE ago (before that it is uploading).
+    # Calls the dashboard shows as "No recording" (device not recording
+    # WhatsApp) are left out of coverage; uploaded calls always count.
+    wa_answered = answered_any & (Call.channel == CHANNEL_WHATSAPP)
+    wa_uploaded = Call.recording_status == "uploaded"
+    recording_on = func.coalesce(models.Device.recording_sources["whatsapp_recording"].astext == "true", false())
+    ended_at = Call.started_at + func.make_interval(0, 0, 0, 0, 0, 0, func.coalesce(Call.duration_sec, 0))
+    wa_expected = wa_answered & ~wa_uploaded & recording_on
+    wa_settled = ended_at < now - WHATSAPP_GRACE
+    whatsapp_coverage_columns = [
+        func.count(Call.id).filter(wa_answered, or_(wa_uploaded, recording_on & wa_settled)).label("wa_answered"),
+        func.count(Call.id).filter(wa_answered, wa_uploaded).label("wa_recordings"),
+        func.count(Call.id).filter(wa_expected, ~wa_settled).label("wa_uploading"),
+    ]
+
     # Answered phone calls in the last 7 days that started outside every office window.
     windows = office_hours.windows_between(now - WEEK, now)
     in_office = or_(*[and_(Call.started_at >= s, Call.started_at < e) for s, e in windows]) if windows else false()
@@ -181,7 +201,7 @@ def agent_health(
         db.query(
             Call.user_id.label("user_id"),
             *coverage_columns(CHANNEL_PHONE, ""),
-            *coverage_columns(CHANNEL_WHATSAPP, "wa_"),
+            *whatsapp_coverage_columns,
             func.max(Call.started_at).filter(not_future).label("last_call_at"),
             func.count(Call.id).filter(in_range, Call.channel == CHANNEL_PHONE).label("phone_any"),
             func.count(Call.id).filter(in_range, Call.recording_status == "too_large").label("too_large"),
@@ -190,6 +210,8 @@ def agent_health(
                                        Call.recording_status == "uploaded").label("wa_uploaded_any"),
             func.count(Call.id).filter(after_hours).label("after_hours"),
         )
+        # Each call's own device row: its last whatsapp_recording report (1:1, counts unchanged).
+        .outerjoin(models.Device, models.Device.id == Call.device_id)
         .group_by(Call.user_id)
         .subquery()
     )

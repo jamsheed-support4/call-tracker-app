@@ -755,6 +755,17 @@
             ],
             "title": "Phone Number"
           },
+          "recording_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording State"
+          },
           "recording_status": {
             "title": "Recording Status",
             "type": "string"
