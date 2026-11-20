@@ -13,8 +13,11 @@ pairs stored before that, with exactly the same rules
   notification call keeps its type/direction/duration and gets the recording;
   the Cube row is deleted and its key kept as an alias (an old app can still
   upload under it);
-- notification call unanswered -> a Cube recording under 5 s is ringing:
-  DROP (deleted with its recording); a longer one is KEPT (warning).
+- only unanswered notification calls match (missed or 0 s) -> the Cube file
+  is ringing, whatever its length: DROP (deleted with its recording, also
+  from storage);
+- the matching answered notification calls all already have a recording ->
+  KEEP: undecidable, nothing changed; check these by hand.
 
 Dry run by default: prints every pair per agent and changes nothing.
 --apply makes the changes, one transaction per device row, after you type the
@@ -84,7 +87,8 @@ def run(apply: bool, agent_email=None, out=print) -> Counter:
                     printed_agent = True
                 out(f"  device {device_id}")
                 for p in pairs:
-                    out(f"  {p.action.upper()}")
+                    out(f"  {p.action.upper()}" + (" (undecided: answered call already has a recording)"
+                                                   if p.action == whatsapp_merge.KEEP else ""))
                     out(_line("notification", p.notification))
                     out(_line("cube", p.cube))
                 if apply:
@@ -123,8 +127,8 @@ def main() -> None:
     totals = run(args.apply, args.agent_email)
     verb = "Done" if args.apply else "Would do"
     print(f"\n{verb}: {totals[whatsapp_merge.MERGE]} merge(s), {totals[whatsapp_merge.DROP]} drop(s) "
-          f"of ringing recordings, {totals[whatsapp_merge.KEEP]} kept (long recording on an "
-          "unanswered call: check by hand).")
+          f"of ringing recordings on unanswered calls; {totals[whatsapp_merge.KEEP]} undecided, "
+          "left as they are (answered call already has a recording: check by hand).")
 
 
 if __name__ == "__main__":

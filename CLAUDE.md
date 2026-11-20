@@ -93,8 +93,10 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   **deleted** and its key saved in `call_key_aliases` (a resend is skipped; its
   key stays in `need_recording_keys` while the kept call wants audio, and
   `/recordings/upload` resolves it, so old APKs keep working). Unanswered
-  notification → a Cube recording < 5 s is ringing and dropped, a longer one is
-  kept with a warning. Existing pairs: `scripts/merge_whatsapp_duplicates.py`
+  notification (missed / 0 s) → the Cube file is ringing whatever its length
+  (like app 1.3.2): dropped with its recording, logged as "WhatsApp ringing
+  dropped". Answered match that already has a recording → kept (undecided).
+  Existing pairs: `scripts/merge_whatsapp_duplicates.py`
   (dry run by default, `--apply` after a backup).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the

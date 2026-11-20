@@ -23,9 +23,16 @@ they start at most MATCH_WINDOW apart. Then:
   recording under that key (attached to the kept call). Of several matching
   notification calls the closest in time wins; each takes one Cube call.
 - Only unanswered notification calls match (0 s, or missed/rejected/blocked):
-  never merged. A Cube recording shorter than RINGING_MAX_SEC is Cube recording
-  the ringing: the Cube call is DROPPED (deleted with its recording, no alias).
-  A longer one is KEPT as its own call, with a warning logged.
+  the Cube file is Cube recording the ringing, whatever its length (as app
+  v1.3.2 does: RECORDING_UNANSWERED). The Cube call is DROPPED: deleted with
+  its recording, in the database and in storage, no alias. Each drop is logged
+  (ids, contact name, Cube duration), to spot a listener that ever starts
+  reporting real answered calls as unanswered. The app only sends finished
+  calls, so a 0 s notification call never gains talk time later.
+- It matches answered notification calls, but all of them already have a
+  recording or took another Cube call: undecidable, so KEPT as its own call
+  (logged). It may be a second file of that call or a call of its own; an
+  unanswered call nearby doesn't make it ringing.
 
 Every deletion is a real DELETE, so list, stats, CSV export, health and
 /integrations/calls never see the merged-away row.
@@ -48,14 +55,11 @@ log = logging.getLogger(__name__)
 
 # Notification and Cube call start at most this far apart.
 MATCH_WINDOW = timedelta(minutes=3)
-# A Cube recording shorter than this, matching an unanswered call, is ringing.
-RINGING_MAX_SEC = 5
-
 SOURCE_NOTIFICATION = "notification"
 
 MERGE = "merge"   # Cube call merged into the notification call
 DROP = "drop"     # Cube call deleted: ringing of an unanswered call
-KEEP = "keep"     # Cube call kept: matches only an unanswered call, but is long
+KEEP = "keep"     # Cube call left alone: its answered match already has a recording
 
 # recording_status values carried from the Cube call to the kept call.
 _CARRIED_STATUSES = ("uploaded", "too_large")
@@ -150,22 +154,21 @@ def find_pairs(db: Session, device_id: str, cube_calls: list[models.Call], *, lo
                       if n.started_at is not None and _gap(n, cube) <= MATCH_WINDOW]
         if not candidates:
             continue
-        answered = [n for n in candidates if is_answered(n) and n.id not in taken]
-        if answered:
-            best = min(answered, key=lambda n: (_gap(n, cube), n.id))
+        answered = [n for n in candidates if is_answered(n)]
+        free = [n for n in answered if n.id not in taken]
+        if free:
+            best = min(free, key=lambda n: (_gap(n, cube), n.id))
             taken.add(best.id)
             pairs.append(Pair(MERGE, cube, best))
-            continue
-        unanswered = [n for n in candidates if not is_answered(n)]
-        if unanswered:
-            best = min(unanswered, key=lambda n: (_gap(n, cube), n.id))
-            action = DROP if (cube.duration_sec or 0) < RINGING_MAX_SEC else KEEP
-            pairs.append(Pair(action, cube, best))
+        elif answered:
+            pairs.append(Pair(KEEP, cube, min(answered, key=lambda n: (_gap(n, cube), n.id))))
+        else:  # only unanswered calls: ringing
+            pairs.append(Pair(DROP, cube, min(candidates, key=lambda n: (_gap(n, cube), n.id))))
     return pairs
 
 
 def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
-    """Carry out MERGE and DROP pairs (KEEP only logs a warning) in the
+    """Carry out MERGE and DROP pairs (KEEP only logs) in the
     caller's transaction (flushed, not committed). Returns the storage keys of
     dropped recordings: delete them from storage after the commit
     (delete_stored)."""
@@ -176,10 +179,17 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
             log.info("WhatsApp merge: %s", p.describe())
         elif p.action == DROP:
             stale_keys += _drop(db, p.cube)
-            log.info("WhatsApp merge: %s", p.describe())
+            # Grep for this: many long ones would mean the listener reports
+            # answered calls as unanswered.
+            log.warning(
+                "WhatsApp ringing dropped: cube call %s (%ss, %r) matched unanswered notification "
+                "call %s (%s, %ss, %r) on device %s",
+                p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name,
+                p.notification.id, p.notification.direction, p.notification.duration_sec or 0,
+                p.notification.contact_name, p.cube.device_id)
         else:
-            log.warning("WhatsApp merge: Cube call kept, its notification call is unanswered "
-                        "but the recording is %ss: %s", p.cube.duration_sec, p.describe())
+            log.info("WhatsApp merge: Cube call kept, its answered notification call already has "
+                     "a recording: %s", p.describe())
     db.flush()
     return stale_keys
 
