@@ -12,7 +12,10 @@ scripts/merge_whatsapp_duplicates.py, with the same rules:
 
 A Cube-only call and a notification call on the SAME device row are the same
 call when their contact names match (core.contact_names.same_contact_name) and
-they start at most MATCH_WINDOW apart. Then:
+the Cube file starts between CUBE_BEFORE_CALL (15 s) before and CUBE_AFTER_CALL
+(2 min) after the notification call. Correct pairs start Cube 0-5 s after the
+call; a Cube file from further before is an earlier, rejected attempt at the
+same contact, never this call. Then:
 
 - The notification call was answered (talk time, not missed/rejected/blocked)
   and has no recording yet: MERGE. The notification call keeps its type,
@@ -23,9 +26,19 @@ they start at most MATCH_WINDOW apart. Then:
   recording under that key (attached to the kept call). Of several matching
   notification calls the closest in time wins; each takes one Cube call.
 - Only unanswered notification calls match (0 s, or missed/rejected/blocked):
-  never merged. A Cube recording shorter than RINGING_MAX_SEC is Cube recording
-  the ringing: the Cube call is DROPPED (deleted with its recording, no alias).
-  A longer one is KEPT as its own call, with a warning logged.
+  the Cube file is Cube recording the ringing, whatever its length (as app
+  v1.3.2 does: RECORDING_UNANSWERED). The Cube call is DROPPED: deleted with
+  its recording, in the database and in storage, no alias. Each drop is logged
+  (ids, contact name, Cube duration), to spot a listener that ever starts
+  reporting real answered calls as unanswered. The app only sends finished
+  calls, so a 0 s notification call never gains talk time later.
+- It matches answered notification calls, but all of them already have a
+  recording or took another Cube call: undecidable, so KEPT as its own call
+  (logged). It may be a second file of that call or a call of its own; an
+  unanswered call nearby doesn't make it ringing.
+- It matches no notification call at all: a recording shorter than
+  SHORT_CUBE_SEC is a stray (an attempt that never connected): DROPPED with
+  its recording, WARNING logged. A longer one stays a Cube-only call.
 
 Every deletion is a real DELETE, so list, stats, CSV export, health and
 /integrations/calls never see the merged-away row.
@@ -46,16 +59,18 @@ from app.core.contact_names import contact_name_key
 
 log = logging.getLogger(__name__)
 
-# Notification and Cube call start at most this far apart.
-MATCH_WINDOW = timedelta(minutes=3)
-# A Cube recording shorter than this, matching an unanswered call, is ringing.
-RINGING_MAX_SEC = 5
-
+# How far the Cube file's start may be from the notification call's start:
+# at most this much before it...
+CUBE_BEFORE_CALL = timedelta(seconds=15)
+# ...and at most this much after it.
+CUBE_AFTER_CALL = timedelta(minutes=2)
+# A Cube file matching no call, shorter than this, is dropped.
+SHORT_CUBE_SEC = 5
 SOURCE_NOTIFICATION = "notification"
 
 MERGE = "merge"   # Cube call merged into the notification call
-DROP = "drop"     # Cube call deleted: ringing of an unanswered call
-KEEP = "keep"     # Cube call kept: matches only an unanswered call, but is long
+DROP = "drop"     # Cube call deleted: ringing of an unanswered call, or a short unmatched file
+KEEP = "keep"     # Cube call left alone: its answered match already has a recording
 
 # recording_status values carried from the Cube call to the kept call.
 _CARRIED_STATUSES = ("uploaded", "too_large")
@@ -65,11 +80,12 @@ _CARRIED_STATUSES = ("uploaded", "too_large")
 class Pair:
     action: str                  # MERGE / DROP / KEEP
     cube: models.Call
-    notification: models.Call
+    notification: Optional[models.Call]  # None: a short Cube file matching no call (DROP)
 
     def describe(self) -> str:
         """One line for logs and the cleanup script."""
-        return (f"{self.action}: notification {_brief(self.notification)}  <->  cube {_brief(self.cube)}")
+        notification = _brief(self.notification) if self.notification is not None else "none"
+        return f"{self.action}: notification {notification}  <->  cube {_brief(self.cube)}"
 
 
 def _brief(c: models.Call) -> str:
@@ -87,11 +103,18 @@ def _gap(a: models.Call, b: models.Call) -> timedelta:
     return abs(a.started_at - b.started_at)
 
 
-def _windows(times: Iterable[datetime]) -> list[tuple[datetime, datetime]]:
-    """[t - MATCH_WINDOW, t + MATCH_WINDOW] around each time, overlaps joined."""
+def _in_time(notification: models.Call, cube: models.Call) -> bool:
+    """The Cube file starts at most CUBE_BEFORE_CALL before, and at most
+    CUBE_AFTER_CALL after, the notification call."""
+    offset = cube.started_at - notification.started_at
+    return -CUBE_BEFORE_CALL <= offset <= CUBE_AFTER_CALL
+
+
+def _windows(times: Iterable[datetime], before: timedelta, after: timedelta) -> list[tuple[datetime, datetime]]:
+    """[t - before, t + after] around each time, overlaps joined."""
     out: list[list[datetime]] = []
     for t in sorted(times):
-        lo, hi = t - MATCH_WINDOW, t + MATCH_WINDOW
+        lo, hi = t - before, t + after
         if out and lo <= out[-1][1]:
             out[-1][1] = max(out[-1][1], hi)
         else:
@@ -113,31 +136,34 @@ def _cube_calls_q(db: Session, device_id: str):
 
 
 def find_pairs(db: Session, device_id: str, cube_calls: list[models.Call], *, lock: bool = False) -> list[Pair]:
-    """What to do with each of these Cube-only calls (all on device_id) that
-    matches a notification call on the same device (see the module doc).
-    Cube calls matching nothing are left out. lock=True takes row locks on the
-    notification calls (and the caller should have locked the Cube calls)."""
+    """What to do with each of these Cube-only calls (all on device_id): the
+    ones matching a notification call on the same device, and short ones
+    matching nothing (see the module doc). Longer Cube calls matching nothing
+    are left out. lock=True takes row locks on the notification calls (and the
+    caller should have locked the Cube calls)."""
     cube_calls = sorted((c for c in cube_calls if c.started_at is not None),
                         key=lambda c: (c.started_at, c.id))
     if not cube_calls:
         return []
     c = models.Call
+    # Notification calls starting CUBE_AFTER_CALL before to CUBE_BEFORE_CALL after a Cube file.
     q = db.query(c).filter(
         c.device_id == device_id,
         c.channel == CHANNEL_WHATSAPP,
         c.source == SOURCE_NOTIFICATION,
-        _in_windows(c.started_at, _windows(x.started_at for x in cube_calls)),
+        _in_windows(c.started_at, _windows((x.started_at for x in cube_calls),
+                                           before=CUBE_AFTER_CALL, after=CUBE_BEFORE_CALL)),
     )
     if lock:
         q = q.with_for_update().populate_existing()
     notifications = q.all()
-    if not notifications:
-        return []
     ids = [n.id for n in notifications]
     # A notification call that has a recording, or already took a Cube call, takes no other.
-    taken = {cid for (cid,) in db.query(models.Recording.call_id).filter(models.Recording.call_id.in_(ids))}
-    taken |= {cid for (cid,) in db.query(models.CallKeyAlias.call_id).filter(models.CallKeyAlias.call_id.in_(ids))}
-    taken |= {n.id for n in notifications if n.recording_status == "uploaded"}
+    taken = {n.id for n in notifications if n.recording_status == "uploaded"}
+    if ids:
+        taken |= {cid for (cid,) in db.query(models.Recording.call_id).filter(models.Recording.call_id.in_(ids))}
+        taken |= {cid for (cid,) in db.query(models.CallKeyAlias.call_id)
+                  .filter(models.CallKeyAlias.call_id.in_(ids))}
     by_name: dict[str, list[models.Call]] = {}
     for n in notifications:
         key = contact_name_key(n.contact_name)
@@ -147,25 +173,26 @@ def find_pairs(db: Session, device_id: str, cube_calls: list[models.Call], *, lo
     pairs = []
     for cube in cube_calls:
         candidates = [n for n in by_name.get(contact_name_key(cube.contact_name), [])
-                      if n.started_at is not None and _gap(n, cube) <= MATCH_WINDOW]
+                      if n.started_at is not None and _in_time(n, cube)]
         if not candidates:
+            if (cube.duration_sec or 0) < SHORT_CUBE_SEC:
+                pairs.append(Pair(DROP, cube, None))
             continue
-        answered = [n for n in candidates if is_answered(n) and n.id not in taken]
-        if answered:
-            best = min(answered, key=lambda n: (_gap(n, cube), n.id))
+        answered = [n for n in candidates if is_answered(n)]
+        free = [n for n in answered if n.id not in taken]
+        if free:
+            best = min(free, key=lambda n: (_gap(n, cube), n.id))
             taken.add(best.id)
             pairs.append(Pair(MERGE, cube, best))
-            continue
-        unanswered = [n for n in candidates if not is_answered(n)]
-        if unanswered:
-            best = min(unanswered, key=lambda n: (_gap(n, cube), n.id))
-            action = DROP if (cube.duration_sec or 0) < RINGING_MAX_SEC else KEEP
-            pairs.append(Pair(action, cube, best))
+        elif answered:
+            pairs.append(Pair(KEEP, cube, min(answered, key=lambda n: (_gap(n, cube), n.id))))
+        else:  # only unanswered calls: ringing
+            pairs.append(Pair(DROP, cube, min(candidates, key=lambda n: (_gap(n, cube), n.id))))
     return pairs
 
 
 def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
-    """Carry out MERGE and DROP pairs (KEEP only logs a warning) in the
+    """Carry out MERGE and DROP pairs (KEEP only logs) in the
     caller's transaction (flushed, not committed). Returns the storage keys of
     dropped recordings: delete them from storage after the commit
     (delete_stored)."""
@@ -174,12 +201,24 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
         if p.action == MERGE:
             _merge(db, p.cube, p.notification)
             log.info("WhatsApp merge: %s", p.describe())
+        elif p.action == DROP and p.notification is None:
+            stale_keys += _drop(db, p.cube)
+            log.warning(
+                "WhatsApp short Cube call dropped: cube call %s (%ss, %r) matched no call on device %s",
+                p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name, p.cube.device_id)
         elif p.action == DROP:
             stale_keys += _drop(db, p.cube)
-            log.info("WhatsApp merge: %s", p.describe())
+            # Grep for this: many long ones would mean the listener reports
+            # answered calls as unanswered.
+            log.warning(
+                "WhatsApp ringing dropped: cube call %s (%ss, %r) matched unanswered notification "
+                "call %s (%s, %ss, %r) on device %s",
+                p.cube.id, p.cube.duration_sec or 0, p.cube.contact_name,
+                p.notification.id, p.notification.direction, p.notification.duration_sec or 0,
+                p.notification.contact_name, p.cube.device_id)
         else:
-            log.warning("WhatsApp merge: Cube call kept, its notification call is unanswered "
-                        "but the recording is %ss: %s", p.cube.duration_sec, p.describe())
+            log.info("WhatsApp merge: Cube call kept, its answered notification call already has "
+                     "a recording: %s", p.describe())
     db.flush()
     return stale_keys
 
@@ -247,7 +286,9 @@ def reconcile_batch(db: Session, device_id: str, rows: list[dict]) -> tuple[list
     if cube_keys:
         conditions.append(models.Call.client_key.in_(cube_keys))
     if notif_times:
-        conditions.append(_in_windows(models.Call.started_at, _windows(_aware(t) for t in notif_times)))
+        # Cube files starting CUBE_BEFORE_CALL before to CUBE_AFTER_CALL after a sent call.
+        conditions.append(_in_windows(models.Call.started_at, _windows(
+            (_aware(t) for t in notif_times), before=CUBE_BEFORE_CALL, after=CUBE_AFTER_CALL)))
     if not conditions:
         return [], []
     cubes = _cube_calls_q(db, device_id).filter(or_(*conditions)).with_for_update().populate_existing().all()

@@ -421,7 +421,7 @@ def test_cube_only_whatsapp_call_with_talk_time_wants_its_recording(api, agent):
 def test_cube_only_whatsapp_call_rules(api, agent):
     res = batch(api, agent, [
         wa("cube-talk", "unknown", 30, source="cube"),     # wanted
-        wa("cube-zero", "unknown", 0, source="cube"),      # no talk time: nothing to ask for
+        wa("cube-zero", "unknown", 0, source="cube"),      # under 5 s, matching no call: dropped
         wa("cube-case", " Unknown ", 20, source="cube"),   # direction compared trimmed, any case
         wa("notif-unknown", "unknown", 30, source="notification"),  # not Cube-only
         wa("no-source", "unknown", 30),                    # not Cube-only
@@ -431,7 +431,7 @@ def test_cube_only_whatsapp_call_rules(api, agent):
     assert res.json()["need_recording"] == []
     status = {r.client_key: r.recording_status for r in stored(user_id=agent.id)}
     assert status == {
-        "cube-talk": "pending", "cube-zero": "not_needed", "cube-case": "pending",
+        "cube-talk": "pending", "cube-case": "pending",
         "notif-unknown": "not_needed", "no-source": "not_needed", "notif-in": "pending",
     }
 

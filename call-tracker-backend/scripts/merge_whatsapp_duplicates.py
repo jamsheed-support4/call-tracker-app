@@ -8,13 +8,21 @@ pairs stored before that, with exactly the same rules
 (app/services/whatsapp_merge.py):
 
 - same device row, contact names equal ignoring symbols/case (or the same
-  number), start times at most 3 minutes apart;
+  number), Cube file starting 15 s before to 2 min after the call;
 - notification call answered and without a recording -> MERGE: the
   notification call keeps its type/direction/duration and gets the recording;
   the Cube row is deleted and its key kept as an alias (an old app can still
   upload under it);
-- notification call unanswered -> a Cube recording under 5 s is ringing:
-  DROP (deleted with its recording); a longer one is KEPT (warning).
+- only unanswered notification calls match (missed or 0 s) -> the Cube file
+  is ringing, whatever its length: DROP (deleted with its recording, also
+  from storage);
+- the matching answered notification calls all already have a recording ->
+  KEEP: undecidable, nothing changed; check these by hand;
+- a Cube call matching no notification call, shorter than 5 s -> DROP
+  (an attempt that never connected); a longer one stays as it is.
+
+A Cube file only matches a call it starts at most 15 s before and at most
+2 min after.
 
 Dry run by default: prints every pair per agent and changes nothing.
 --apply makes the changes, one transaction per device row, after you type the
@@ -84,8 +92,12 @@ def run(apply: bool, agent_email=None, out=print) -> Counter:
                     printed_agent = True
                 out(f"  device {device_id}")
                 for p in pairs:
-                    out(f"  {p.action.upper()}")
-                    out(_line("notification", p.notification))
+                    out(f"  {p.action.upper()}" + (" (undecided: answered call already has a recording)"
+                                                   if p.action == whatsapp_merge.KEEP else ""))
+                    if p.notification is not None:
+                        out(_line("notification", p.notification))
+                    else:
+                        out("    notification (none: short Cube file matching no call)")
                     out(_line("cube", p.cube))
                 if apply:
                     # Found again under row locks, so the changes match what was printed
@@ -123,8 +135,8 @@ def main() -> None:
     totals = run(args.apply, args.agent_email)
     verb = "Done" if args.apply else "Would do"
     print(f"\n{verb}: {totals[whatsapp_merge.MERGE]} merge(s), {totals[whatsapp_merge.DROP]} drop(s) "
-          f"of ringing recordings, {totals[whatsapp_merge.KEEP]} kept (long recording on an "
-          "unanswered call: check by hand).")
+          f"of ringing / short unmatched Cube recordings; {totals[whatsapp_merge.KEEP]} undecided, "
+          "left as they are (answered call already has a recording: check by hand).")
 
 
 if __name__ == "__main__":

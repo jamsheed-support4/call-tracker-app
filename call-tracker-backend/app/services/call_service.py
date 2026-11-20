@@ -219,7 +219,8 @@ def receive_batch(
         db.execute(stmt)
         _gain_talk_time(db, device_id, new_rows)
         # Cube-only calls that are the same call as a notification call
-        # (either may be the one just sent): merged, or dropped as ringing.
+        # (either may be the one just sent): merged, or dropped as ringing
+        # of an unanswered call (any length).
         pairs, stale_recordings = whatsapp_merge.reconcile_batch(db, device_id, new_rows)
         merged_keys = {p.cube.client_key for p in pairs if p.action != whatsapp_merge.KEEP}
     db.commit()

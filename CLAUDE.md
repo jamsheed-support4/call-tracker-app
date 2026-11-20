@@ -52,9 +52,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0005_agent_status_and_alerts`;
-  `0006_call_key_aliases` (new table `call_key_aliases`) is on branch
-  `feature/whatsapp-merge-duplicates` and applies when that branch is merged.
+  applies it to production. Head on `main`: `0006_call_key_aliases`.
 
 ## How key things work (don't reinvent these)
 
@@ -88,13 +86,18 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `app/services/whatsapp_merge.py` merges them in `/calls/batch`, whichever
   arrives first: same device row, names equal by `core/contact_names.py`
   (same rules as the app's `ContactNames.key()`; phone-number names compare by
-  digits), starts ≤ 3 min apart. Answered notification without a recording →
+  digits), Cube file starting 15 s before to 2 min after the call (earlier
+  = a rejected earlier attempt). Answered notification without a recording →
   it keeps its type/direction/duration, gets the recording, the Cube row is
   **deleted** and its key saved in `call_key_aliases` (a resend is skipped; its
   key stays in `need_recording_keys` while the kept call wants audio, and
   `/recordings/upload` resolves it, so old APKs keep working). Unanswered
-  notification → a Cube recording < 5 s is ringing and dropped, a longer one is
-  kept with a warning. Existing pairs: `scripts/merge_whatsapp_duplicates.py`
+  notification (missed / 0 s) → the Cube file is ringing whatever its length
+  (like app 1.3.2): dropped with its recording, logged as "WhatsApp ringing
+  dropped". Answered match that already has a recording → kept (undecided).
+  Cube file matching no call: under 5 s → dropped ("WhatsApp short Cube call
+  dropped"), else it stays a Cube-only call.
+  Existing pairs: `scripts/merge_whatsapp_duplicates.py`
   (dry run by default, `--apply` after a backup).
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
