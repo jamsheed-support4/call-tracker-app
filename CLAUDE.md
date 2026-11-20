@@ -52,9 +52,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0005_agent_status_and_alerts`;
-  `0006_call_key_aliases` (new table `call_key_aliases`) is on branch
-  `feature/whatsapp-merge-duplicates` and applies when that branch is merged.
+  applies it to production. Head on `main`: `0006_call_key_aliases`.
 
 ## How key things work (don't reinvent these)
 
