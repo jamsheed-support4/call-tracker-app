@@ -89,6 +89,7 @@ class AgentHealth:
     # What the active phone last reported in its heartbeat; None if never.
     recording_sources: Optional[dict] = None
     app_version: Optional[str] = None
+    contacts_permission: Optional[bool] = None  # None: never reported (older app)
     issues: list[Issue] = field(default_factory=list)
 
 
@@ -238,6 +239,7 @@ def agent_health(
             n(per_user.c.after_hours).label("after_hours"),
             active_phone.c.recording_sources,
             active_phone.c.app_version,
+            active_phone.c.contacts_permission,
             active_phone.c.last_seen_at,
             per_user.c.last_call_at,
         )
@@ -264,6 +266,7 @@ def agent_health(
             missing=r.answered - recordings, phone_calls_any=r.phone_any, too_large=r.too_large,
             whatsapp_calls_any=r.wa_any, whatsapp_uploaded_any=r.wa_uploaded_any,
             recording_sources=r.recording_sources, app_version=r.app_version,
+            contacts_permission=r.contacts_permission,
         ), now)
         agents.append(AgentHealth(
             user_id=r.id,
@@ -289,6 +292,7 @@ def agent_health(
             whatsapp_recording_badge=recording_badge(r.wa_answered, wa_recordings),
             recording_sources=r.recording_sources,
             app_version=r.app_version,
+            contacts_permission=r.contacts_permission,
             issues=issues,
         ))
     today = office_hours.local_date(now)

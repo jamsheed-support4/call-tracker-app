@@ -54,6 +54,7 @@ function agent(over: Partial<AgentHealth> & { name: string }): AgentHealth {
     issues: [],
     app_version: "1.3.0",
     recording_sources: { whatsapp_tracking: true, notification_access: true },
+    contacts_permission: true,
     ...over,
   };
 }
@@ -82,6 +83,7 @@ const never = agent({
   issues: [issue("never_synced", "high")],
   recording_sources: null,
   app_version: null,
+  contacts_permission: null,
 });
 const all = [zara, lowOnly, medium, anil, offline, mediumTwo, never, highOnline];
 
@@ -182,14 +184,34 @@ test("avatar colour is stable and in range; initials", () => {
 });
 
 test("phone setup checklist", () => {
-  assert.deepEqual(setupChecklist(zara).map((c) => c.state), ["ok", "ok", "ok"]);
-  assert.deepEqual(setupChecklist(never).map((c) => c.state), ["unknown", "ok", "unknown"]);
+  assert.deepEqual(setupChecklist(zara).map((c) => c.state), ["ok", "ok", "ok", "ok"]);
+  assert.deepEqual(setupChecklist(never).map((c) => c.state), ["unknown", "ok", "unknown", "unknown"]);
   const broken = agent({
     name: "X",
     recording_badge: "low",
     recording_sources: { whatsapp_tracking: true, notification_access: false },
+    contacts_permission: false,
   });
-  assert.deepEqual(setupChecklist(broken).map((c) => c.state), ["fix", "fix", "ok"]);
-  const old = agent({ name: "Y", recording_sources: null, recording_badge: "no_calls" });
-  assert.deepEqual(setupChecklist(old).map((c) => c.state), ["unknown", "unknown", "fix"]);
+  assert.deepEqual(setupChecklist(broken).map((c) => c.state), ["fix", "fix", "ok", "fix"]);
+  const old = agent({ name: "Y", recording_sources: null, recording_badge: "no_calls", contacts_permission: null });
+  assert.deepEqual(setupChecklist(old).map((c) => c.state), ["unknown", "unknown", "fix", "unknown"]);
+});
+
+test("contacts access: Granted / Missing / Unknown (old app)", () => {
+  const contacts = (a: AgentHealth) => setupChecklist(a)[3];
+  assert.deepEqual(
+    [true, false, null, undefined].map((v) => {
+      const c = contacts(agent({ name: "C", contacts_permission: v }));
+      return [c.label, c.state];
+    }),
+    [
+      ["Contacts access: Granted", "ok"],
+      ["Contacts access: Missing", "fix"],
+      ["Contacts access: Unknown (old app)", "unknown"],
+      ["Contacts access: Unknown (old app)", "unknown"], // an older backend leaves the field out
+    ],
+  );
+  // It never changes the status the agent shows.
+  const missing = agent({ name: "M", contacts_permission: false });
+  assert.equal(missing.status, "online");
 });

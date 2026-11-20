@@ -53,6 +53,9 @@ class AgentHealth(BaseModel):
     whatsapp_recording_badge: str  # good / low / none / no_calls
     recording_sources: Optional[RecordingSources]  # last heartbeat report; null if never
     app_version: Optional[str]  # last heartbeat report; null if never
+    # Contacts access, last heartbeat report (app v1.3.3+); null = unknown (older app).
+    # Informational: never affects status.
+    contacts_permission: Optional[bool] = None
     issues: list[HealthIssue]  # worst first
 
 

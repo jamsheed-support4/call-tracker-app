@@ -287,7 +287,23 @@ export function setupChecklist(a: AgentHealth): ChecklistItem[] {
         note: a.status === "never_synced" ? "The phone hasn't synced yet." : "Update Dialync to 1.3 or later.",
       };
 
-  return [notification, recordings, setup];
+  // Reported by app v1.3.3+; informational only (never changes Online/Offline).
+  const contacts: ChecklistItem =
+    a.contacts_permission === true
+      ? { label: "Contacts access: Granted", state: "ok", note: "WhatsApp calls with saved contacts get their number." }
+      : a.contacts_permission === false
+        ? {
+            label: "Contacts access: Missing",
+            state: "fix",
+            note: "WhatsApp calls with saved contacts have no number. Allow Contacts for Dialync in the phone's settings.",
+          }
+        : {
+            label: "Contacts access: Unknown (old app)",
+            state: "unknown",
+            note: a.status === "never_synced" ? "The phone hasn't synced yet." : "Dialync 1.3.3 and later report it.",
+          };
+
+  return [notification, recordings, setup, contacts];
 }
 
 // ---------- misc ----------

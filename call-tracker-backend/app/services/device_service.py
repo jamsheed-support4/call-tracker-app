@@ -219,11 +219,11 @@ def connect_device(
 
 def record_heartbeat(
     db: Session, user: models.User, *, recording_sources: Optional[dict] = None,
-    app_version: Optional[str] = None,
+    app_version: Optional[str] = None, contacts_permission: Optional[bool] = None,
 ) -> Optional[datetime]:
     """Stamp the user's active device as seen now ("last seen"; replaced phones
-    keep their last stamp), and store recording_sources / app_version on it
-    when reported (None keeps what it has). Also ends the agent's open offline
+    keep their last stamp), and store recording_sources / app_version /
+    contacts_permission on it when reported (None keeps what it has). Also ends the agent's open offline
     episode. Any hour, any day: office hours never block this. Returns the
     time (UTC), or None if the user has no active device. Commits."""
     now = clock.now()
@@ -232,6 +232,8 @@ def record_heartbeat(
         values[models.Device.recording_sources] = recording_sources
     if app_version is not None:
         values[models.Device.app_version] = app_version
+    if contacts_permission is not None:
+        values[models.Device.contacts_permission] = contacts_permission
     updated = (
         db.query(models.Device)
         .filter(active_device_filter(user.id))

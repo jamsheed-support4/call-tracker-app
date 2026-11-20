@@ -160,6 +160,10 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `local-dev-job-token`. Admin API: `/admin/alerts*`,
   `/admin/agents/{id}/status-history`. `LATEST_APP_VERSION` drives the
   `app_outdated` issue (heartbeat now accepts `app_version`).
+  Heartbeat also accepts `contacts_permission` (app v1.3.3+; stored on the
+  device, missing = keep / NULL = unknown, invalid = ignored). `/admin/health`
+  returns it per agent with a `contacts_permission_missing` issue when false;
+  it never affects Online/Offline.
 
 ## Guardrails — do NOT change unless the task explicitly asks
 

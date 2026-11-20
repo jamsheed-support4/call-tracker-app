@@ -384,6 +384,8 @@ export type AgentHealth = {
   whatsapp_coverage?: number | null;
   whatsapp_recording_badge?: RecordingBadge;
   recording_sources?: RecordingSources | null; // the active phone's last report; null if never
+  // Contacts access on the active phone (app v1.3.3+); null/absent = unknown (older app).
+  contacts_permission?: boolean | null;
 };
 
 // What the agent's active phone tracks and records, as its app last reported.
