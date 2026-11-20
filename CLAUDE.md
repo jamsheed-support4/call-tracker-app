@@ -92,9 +92,14 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   **deleted** and its key saved in `call_key_aliases` (a resend is skipped; its
   key stays in `need_recording_keys` while the kept call wants audio, and
   `/recordings/upload` resolves it, so old APKs keep working). Unanswered
-  notification (missed / 0 s) → the Cube file is ringing whatever its length
-  (like app 1.3.2): dropped with its recording, logged as "WhatsApp ringing
-  dropped". Answered match that already has a recording → kept (undecided).
+  notification (missed / 0 s) → the Cube file is ringing if at most 90 s
+  (`MAX_RINGING_SEC`; WhatsApp rings ~45 s): dropped with its recording,
+  logged as "WhatsApp ringing dropped"; longer → kept (undecided), WARNING
+  "long Cube recording on unanswered call". An empty Cube file (0 s or
+  `not_needed`) is never merged: matching any call it's dropped ("WhatsApp
+  empty Cube call dropped"); of several files matching one answered call the
+  one with a recording, longest first, is merged.
+  Answered match that already has a recording → kept (undecided).
   Cube file matching no call: under 5 s → dropped ("WhatsApp short Cube call
   dropped"), else it stays a Cube-only call.
   Existing pairs: `scripts/merge_whatsapp_duplicates.py`

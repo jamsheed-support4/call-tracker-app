@@ -14,8 +14,12 @@ pairs stored before that, with exactly the same rules
   the Cube row is deleted and its key kept as an alias (an old app can still
   upload under it);
 - only unanswered notification calls match (missed or 0 s) -> the Cube file
-  is ringing, whatever its length: DROP (deleted with its recording, also
-  from storage);
+  is ringing: DROP (deleted with its recording, also from storage), if it is
+  at most 90 s long; a longer one -> KEEP (undecided: long Cube recording on
+  unanswered call);
+- an empty Cube file (0 s, or rec=not_needed) is never merged: matching any
+  notification call -> DROP; of several files matching one answered call,
+  the one with a recording, longest first, is merged;
 - the matching answered notification calls all already have a recording ->
   KEEP: undecidable, nothing changed; check these by hand;
 - a Cube call matching no notification call, shorter than 5 s -> DROP
@@ -92,8 +96,8 @@ def run(apply: bool, agent_email=None, out=print) -> Counter:
                     printed_agent = True
                 out(f"  device {device_id}")
                 for p in pairs:
-                    out(f"  {p.action.upper()}" + (" (undecided: answered call already has a recording)"
-                                                   if p.action == whatsapp_merge.KEEP else ""))
+                    why = whatsapp_merge.REASON_TEXT.get(p.reason, p.reason)
+                    out(f"  {p.action.upper()}" + (f" ({why})" if why else ""))
                     if p.notification is not None:
                         out(_line("notification", p.notification))
                     else:
@@ -135,8 +139,9 @@ def main() -> None:
     totals = run(args.apply, args.agent_email)
     verb = "Done" if args.apply else "Would do"
     print(f"\n{verb}: {totals[whatsapp_merge.MERGE]} merge(s), {totals[whatsapp_merge.DROP]} drop(s) "
-          f"of ringing / short unmatched Cube recordings; {totals[whatsapp_merge.KEEP]} undecided, "
-          "left as they are (answered call already has a recording: check by hand).")
+          f"of ringing / empty / short unmatched Cube files; {totals[whatsapp_merge.KEEP]} undecided, "
+          "left as they are (answered call already has a recording, or long Cube recording on "
+          "an unanswered call: check by hand).")
 
 
 if __name__ == "__main__":
