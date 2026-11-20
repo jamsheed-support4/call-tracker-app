@@ -187,7 +187,8 @@ def test_missing_number_is_taken_from_the_cube_call(api, agent):
 
 @pytest.mark.parametrize("cube_kw", [
     {"name": "0016_2118 Lija Jane"},     # another contact
-    {"start": 181},                      # over 3 minutes apart
+    {"start": 121},                      # Cube file over 2 minutes after the call
+    {"start": -16},                      # Cube file over 15 s before the call
     {"start": -181},
 ])
 def test_not_the_same_call(api, agent, cube_kw):
@@ -198,10 +199,53 @@ def test_not_the_same_call(api, agent, cube_kw):
     assert aliases() == []
 
 
-def test_three_minutes_apart_still_matches(api, agent):
+@pytest.mark.parametrize("start", [-15, 0, 5, 120])
+def test_cube_file_from_15_s_before_to_2_min_after_matches(api, agent, start):
     batch(api, agent, [notif("n1")])
-    batch(api, agent, [cube("cube-1", start=180)])
+    batch(api, agent, [cube("cube-1", start=start)])
     assert len(wa_rows(agent.id)) == 1
+
+
+@pytest.mark.parametrize("order", ["notification_first", "cube_first"])
+def test_rajeev_earlier_rejected_attempt_is_not_this_call(api, agent, fake_storage, caplog, order):
+    # Production: notification '240/2030/Rajeev Manthara' incoming 19:47:45, 69 s;
+    # Cube file '240_2030_Rajeev Manthara' 19:46:59, 3 s: an earlier rejected attempt.
+    name_n, name_c = "240/2030/Rajeev Manthara", "240_2030_Rajeev Manthara"
+    calls = [notif("n1", direction="incoming", duration=69, start=0, name=name_n),
+             cube("cube-1", duration=3, start=-46, name=name_c)]
+    if order == "cube_first":
+        calls.reverse()
+    with caplog.at_level(logging.WARNING, logger="app.services.whatsapp_merge"):
+        results = [batch(api, agent, [c]) for c in calls]
+    # No merge: the notification call keeps waiting for its own recording, no alias.
+    [row] = wa_rows(agent.id)
+    assert (row.client_key, row.duration_sec, row.recording_status) == ("n1", 69, "pending")
+    assert aliases() == []
+    # The 3 s file matched nothing: dropped (never asked for, so never uploaded).
+    cube_result = results[1] if order == "notification_first" else results[0]
+    assert cube_result["duplicates_skipped"] == 1 and cube_result["need_recording_keys"] == []
+    assert fake_storage.files == {}
+    [line] = [r.getMessage() for r in caplog.records if "short Cube call dropped" in r.getMessage()]
+    assert "(3s" in line and name_c in line
+
+
+@pytest.mark.parametrize("seconds", [0, 4])
+def test_short_cube_file_matching_nothing_is_dropped_with_its_recording(api, agent, fake_storage, seconds):
+    # A stored short Cube call with audio (before this rule): dropped when it's looked at again.
+    call_id = add_call(agent, "unknown", T0, seconds, number=None, contact_name="Nobody", channel="whatsapp",
+                       client_key="cube-1", source="cube", status="pending")
+    fake_storage.files[f"{call_id}.m4a"] = (b"x", "audio/mp4")
+    add_recording(call_id, f"{call_id}.m4a")
+    res = batch(api, agent, [cube("cube-1", duration=seconds, name="Nobody", start=0)])
+    assert res["duplicates_skipped"] == 1
+    assert wa_rows(agent.id) == [] and fake_storage.files == {}
+
+
+def test_cube_file_matching_nothing_5_s_or_longer_stays_a_cube_only_call(api, agent):
+    res = batch(api, agent, [cube("cube-1", duration=5, name="Nobody")])
+    assert res["duplicates_skipped"] == 0 and res["need_recording_keys"] == ["cube-1"]
+    [row] = wa_rows(agent.id)
+    assert (row.source, row.direction, row.recording_status) == ("cube", "unknown", "pending")
 
 
 def test_other_device_or_agent_never_matches(api, agent, new_agent):
@@ -264,7 +308,7 @@ def test_cube_call_of_an_unanswered_call_is_dropped_whatever_its_length(api, age
     assert len(wa_rows(agent.id)) == 1
 
 
-@pytest.mark.parametrize("cube_seconds", [3, 37])
+@pytest.mark.parametrize("cube_seconds", [5, 37])  # under 5 s it is dropped on arrival already
 def test_ringing_recording_dropped_when_the_unanswered_notification_comes_late(
         api, agent, fake_storage, caplog, cube_seconds):
     batch(api, agent, [cube("cube-1", duration=cube_seconds)])
@@ -334,13 +378,13 @@ def test_list_stats_csv_and_integrations_count_the_call_once(api, agent, admin, 
 
 # ---------- cleanup script ----------
 
-def _old_duplicate(agent, key_n, key_c, start, notif_kw=None, cube_kw=None):
+def _old_duplicate(agent, key_n, key_c, start, notif_kw=None, cube_kw=None, cube_offset=30):
     """A pair stored before the merge existed (rows written directly)."""
     n = add_call(agent, channel="whatsapp", source="notification", client_key=key_n, number=None,
                  started_at=T0 + timedelta(seconds=start),
                  **({"direction": "incoming", "duration": 120, "contact_name": NOTIF_NAME} | (notif_kw or {})))
     c = add_call(agent, channel="whatsapp", source="cube", client_key=key_c, number=None,
-                 started_at=T0 + timedelta(seconds=start + 30),
+                 started_at=T0 + timedelta(seconds=start + cube_offset),
                  **({"direction": "unknown", "duration": 118, "status": "pending", "contact_name": CUBE_NAME}
                     | (cube_kw or {})))
     return n, c
@@ -360,23 +404,34 @@ def test_cleanup_script_dry_run_then_apply(api, agent, new_agent, fake_storage):
     # Undecided: the answered call already has its own recording.
     n4, c4 = _old_duplicate(agent, "n4", "c4", 7200)
     add_recording(n4, f"{n4}.m4a")
+    # The Rajeev case: Cube file 46 s BEFORE an answered call, 3 s long: not this
+    # call (no merge); it matches nothing and is short, so it is dropped.
+    n5, c5 = _old_duplicate(agent, "n5", "c5", 10800,
+                            notif_kw={"duration": 69, "contact_name": "240/2030/Rajeev Manthara"},
+                            cube_kw={"duration": 3, "contact_name": "240_2030_Rajeev Manthara"},
+                            cube_offset=-46)
+    fake_storage.files[f"{c5}.m4a"] = (b"rejected", "audio/mp4")
+    add_recording(c5, f"{c5}.m4a")
     other = new_agent(name="Other")
-    _old_duplicate(other, "n3", "c3", 0, cube_kw={"contact_name": "Somebody Else"})  # no match
+    _old_duplicate(other, "n3", "c3", 0, cube_kw={"contact_name": "Somebody Else"})  # no match, 118 s: kept
 
     lines = []
     totals = script.run(apply=False, out=lines.append)
-    assert (totals["merge"], totals["drop"], totals["keep"]) == (1, 1, 1)
+    assert (totals["merge"], totals["drop"], totals["keep"]) == (1, 2, 1)
     text = "\n".join(lines)
     assert agent.name in text and "Other" not in text
     assert NOTIF_NAME in text and CUBE_NAME in text and "MERGE" in text and "DROP" in text
     assert "KEEP (undecided" in text and "   37s" in text
-    assert len(wa_rows(agent.id)) == 6  # dry run: nothing changed
+    assert "none: short Cube file matching no call" in text and "240_2030_Rajeev Manthara" in text
+    assert len(wa_rows(agent.id)) == 8  # dry run: nothing changed
 
     totals = script.run(apply=True, out=lines.append)
-    assert (totals["merge"], totals["drop"], totals["keep"]) == (1, 1, 1)
-    assert {r.id for r in wa_rows(agent.id)} == {n1, n2, n4, c4}
+    assert (totals["merge"], totals["drop"], totals["keep"]) == (1, 2, 1)
+    assert {r.id for r in wa_rows(agent.id)} == {n1, n2, n4, c4, n5}
     assert recording_of(n1).storage_key == f"{c1}.m4a"
+    assert recording_of(n5) is None   # Rajeev's call kept its own state: no merge
     assert f"{c2}.m4a" not in fake_storage.files  # ringing audio deleted from storage
+    assert f"{c5}.m4a" not in fake_storage.files  # the rejected attempt too
     assert aliases() == [("c1", n1)]
     assert len(wa_rows(other.id)) == 2
 
