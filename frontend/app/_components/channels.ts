@@ -11,10 +11,25 @@ export const CHANNEL_OPTIONS: { value: ChannelFilter; label: string }[] = [
   { value: "whatsapp", label: "WhatsApp" },
 ];
 
-// A WhatsApp group call gets a "Group" tag. Only a reported true counts:
-// null/absent (older apps and backends) and phone calls get none.
+// A WhatsApp group call says "Group call" under the contact name. Only a
+// reported true counts: null/absent (older apps and backends) and phone calls don't.
 export function isGroupCall(call: { channel?: Channel | null; is_group?: boolean | null }): boolean {
   return call.channel === "whatsapp" && call.is_group === true;
+}
+
+// What the line under a call's contact name shows: its number if it has one
+// (even a group call), else "Group call" for a group call, else "No number"
+// for WhatsApp (often private or unsaved numbers), else a dash.
+export type ContactSubline = "number" | "group" | "no_number" | "dash";
+
+export function contactSubline(call: {
+  channel?: Channel | null;
+  is_group?: boolean | null;
+  phone_number?: string | null;
+}): ContactSubline {
+  if (call.phone_number) return "number";
+  if (isGroupCall(call)) return "group";
+  return call.channel === "whatsapp" ? "no_number" : "dash";
 }
 
 // ?channel=phone|whatsapp; anything else (or none) is all channels.

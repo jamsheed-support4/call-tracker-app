@@ -61,13 +61,14 @@ const ICONS = {
   regenerate: LiaRedoAltSolid,
   whatsapp: LiaWhatsapp,
   bell: LiaBellSolid,
+  group: LiaUsersSolid,
 } satisfies Record<string, IconType>;
 
 export type IconName = keyof typeof ICONS;
 
-// The three sizes the kit uses: 22px in the sidebar, 18px on icon tiles,
-// 16px on the small top-bar buttons.
-const SIZES = { sm: 16, md: 18, lg: 22 } as const;
+// The sizes the kit uses: 22px in the sidebar, 18px on icon tiles, 16px on
+// the small top-bar buttons, 14px inline with small (12px) text.
+const SIZES = { xs: 14, sm: 16, md: 18, lg: 22 } as const;
 
 export default function Icon({
   name,
