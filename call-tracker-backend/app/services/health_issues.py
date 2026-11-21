@@ -40,17 +40,20 @@ FIX_PERMISSIONS = ("Open Dialync on the phone and run Setup to grant the missing
 # Friendly names for the app's permission keys: the one place they live
 # (/admin/health sends them with each permission). An unknown key is shown as it is.
 PERMISSION_LABELS = {
+    # The keys app 1.3.3 sends:
     "call_log": "Call log",
-    "phone_state": "Phone state",
     "contacts": "Contacts",
-    "notifications": "Notifications",
-    "notification_listener": "Notification access",
-    "audio_files": "Audio files",
+    "all_files_access": "Files: All files access",
     "battery_unrestricted": "Battery: Unrestricted",
+    "notification_listener": "Notification access",
     "cube_installed": "Cube ACR installed",
+    # Not sent by 1.3.3; kept in case a later app sends them.
+    "phone_state": "Phone state",
+    "notifications": "Notifications",
+    "audio_files": "Audio files",
 }
-# Without these, calls aren't synced at all.
-CRITICAL_PERMISSIONS = ("call_log", "phone_state")
+# Without these, calls (call log) or recordings (all files access) don't sync.
+CRITICAL_PERMISSIONS = ("call_log", "all_files_access")
 
 
 def permission_label(key: str) -> str:
@@ -72,9 +75,13 @@ def permission_list(permissions: Optional[dict]) -> Optional[list[dict]]:
     return [{"key": k, "granted": permissions[k], "label": permission_label(k)} for k in _ordered_keys(permissions)]
 
 
-def missing_permission_keys(permissions: Optional[dict]) -> list[str]:
-    """The keys reported false, in _ordered_keys order."""
-    return [k for k in _ordered_keys(permissions or {}) if permissions[k] is False]
+def missing_permission_keys(permissions: Optional[dict], recording_sources: Optional[dict] = None) -> list[str]:
+    """The keys reported false, in _ordered_keys order. notification_listener
+    only counts when WhatsApp tracking is on (it is only needed to see
+    WhatsApp calls)."""
+    tracking = (recording_sources or {}).get("whatsapp_tracking") is True
+    return [k for k in _ordered_keys(permissions or {})
+            if permissions[k] is False and (k != "notification_listener" or tracking)]
 
 
 @dataclass
@@ -219,7 +226,7 @@ def build_issues(i: IssueInput, now: datetime,
         issues.append(Issue(
             "permissions_missing", HIGH if critical else MEDIUM,
             f"Missing on the phone: {', '.join(permission_label(k) for k in missing)}",
-            "Calls aren't synced without call log / phone access." if critical
+            "Calls or recordings don't sync without call log / all files access." if critical
             else "Reported by Dialync's last heartbeat.",
             FIX_PERMISSIONS))
 

@@ -236,7 +236,9 @@ const reported = agent({
   model: "SM-A156E",
   permissions: [
     { key: "call_log", granted: true, label: "Call log" },
+    { key: "all_files_access", granted: true, label: "Files: All files access" },
     { key: "battery_unrestricted", granted: false, label: "Battery: Unrestricted" },
+    { key: "notification_listener", granted: false, label: "Notification access" }, // WhatsApp tracking off: not counted
     { key: "cube_installed", granted: true, label: "Cube ACR installed" },
     { key: "exact_alarms", granted: false, label: "exact_alarms" }, // the backend labels unknown keys with the key
   ],
@@ -253,12 +255,14 @@ test("device line: App · Android · manufacturer + model, parts left out when u
 });
 
 test("permissions: the backend's labels (else the key), Missing first", () => {  assert.deepEqual(
-    permissionItems(reported)!.map((p) => [p.label, p.granted]),
+    permissionItems(reported)!.map((p) => [p.label, p.state]),
     [
-      ["Battery: Unrestricted", false],
-      ["exact_alarms", false],
-      ["Call log", true],
-      ["Cube ACR installed", true],
+      ["Battery: Unrestricted", "missing"],
+      ["exact_alarms", "missing"],
+      ["Notification access", "off"], // not granted, but the backend doesn't count it
+      ["Call log", "granted"],
+      ["Files: All files access", "granted"],
+      ["Cube ACR installed", "granted"],
     ],
   );
   assert.equal(permissionItems(agent({ name: "Old" })), null); // Unknown (old app)
@@ -267,7 +271,16 @@ test("permissions: the backend's labels (else the key), Missing first", () => { 
   assert.deepEqual(permissionItems(unlabelled)!.map((p) => p.label), ["call_log", "x_new"]);
   assert.deepEqual(missingPermissions(reported), ["battery_unrestricted", "exact_alarms"]);
   // An older backend without missing_permissions: derived from permissions.
-  assert.deepEqual(missingPermissions({ ...reported, missing_permissions: undefined }), ["battery_unrestricted", "exact_alarms"]);
+  assert.deepEqual(missingPermissions({ ...reported, missing_permissions: undefined }), [
+    "battery_unrestricted",
+    "notification_listener",
+    "exact_alarms",
+  ]);
+  // ...and then every key not granted shows as Missing.
+  assert.deepEqual(
+    permissionItems({ ...reported, missing_permissions: undefined })!.filter((p) => p.state === "missing").map((p) => p.key),
+    ["battery_unrestricted", "notification_listener", "exact_alarms"],
+  );
   assert.deepEqual(missingPermissions(agent({ name: "Old" })), []);
 });
 

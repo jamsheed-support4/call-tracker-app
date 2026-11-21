@@ -308,17 +308,33 @@ export function setupChecklist(a: AgentHealth): ChecklistItem[] {
 
 // ---------- phone: versions, model, permissions ----------
 
-export type PermissionItem = { key: string; label: string; granted: boolean };
+// granted; missing (off and needed); off (not granted but not needed, e.g.
+// Notification access while WhatsApp tracking is off: the backend leaves it
+// out of missing_permissions).
+export type PermissionState = "granted" | "missing" | "off";
+export type PermissionItem = { key: string; label: string; state: PermissionState };
+
+const PERMISSION_ORDER: Record<PermissionState, number> = { missing: 0, off: 1, granted: 2 };
 
 // The reported permissions, Missing first (otherwise in the backend's order),
 // labelled by the backend (falling back to the key); null when the phone
 // never reported any (older app).
 export function permissionItems(a: AgentHealth): PermissionItem[] | null {
   if (!a.permissions) return null;
-  const items = a.permissions.map((p) => ({ key: p.key, label: p.label?.trim() || p.key, granted: p.granted }));
-  return [...items.filter((i) => !i.granted), ...items.filter((i) => i.granted)];
+  const missing = new Set(missingPermissions(a));
+  const items = a.permissions.map((p): PermissionItem => ({
+    key: p.key,
+    label: p.label?.trim() || p.key,
+    state: p.granted ? "granted" : missing.has(p.key) ? "missing" : "off",
+  }));
+  return items
+    .map((item, n) => ({ item, n }))
+    .sort((x, y) => PERMISSION_ORDER[x.item.state] - PERMISSION_ORDER[y.item.state] || x.n - y.n)
+    .map((x) => x.item);
 }
 
+// The keys that count as missing (from the backend; an older backend without
+// missing_permissions: every key not granted).
 export function missingPermissions(a: AgentHealth): string[] {
   return a.missing_permissions ?? (a.permissions ?? []).filter((p) => !p.granted).map((p) => p.key);
 }

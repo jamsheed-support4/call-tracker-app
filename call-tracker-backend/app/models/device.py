@@ -44,7 +44,7 @@ class Device(Base):
     sdk_int = Column(Integer)           # Build.VERSION.SDK_INT, e.g. 34
     manufacturer = Column(String)       # Build.MANUFACTURER (brand is Build.BRAND, from pairing)
     # {"<key>": true/false}; keys are defined by the app (call_log, contacts,
-    # notification_listener, battery_unrestricted, cube_installed, ...).
+    # all_files_access, battery_unrestricted, notification_listener, cube_installed).
     permissions = Column(JSONB)
     device_status_at = Column(DateTime(timezone=True))  # when device_status was last reported
 

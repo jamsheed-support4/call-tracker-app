@@ -19,6 +19,7 @@ import {
   setupChecklist,
   timelineLabels,
   type CheckState,
+  type PermissionState,
   type Slot,
 } from "./logic";
 import { Avatar, SEVERITY_LABEL, StatusPill, statusDetail, TimelineStrip } from "./parts";
@@ -49,6 +50,13 @@ function StatTile({ value, label, detail }: { value: string; label: string; deta
     </div>
   );
 }
+
+const PERMISSION_STYLES: Record<PermissionState, { row: string; label: string; mark: string; text: string }> = {
+  granted: { row: "bg-canvas", label: "text-ink", mark: "text-success-ink", text: "✓ Granted" },
+  missing: { row: "bg-danger-tint", label: "font-bold text-danger-ink", mark: "text-danger-ink", text: "! Missing" },
+  // Not granted, but not needed now (e.g. Notification access with WhatsApp tracking off).
+  off: { row: "bg-canvas", label: "text-muted", mark: "text-muted", text: "Off · not needed" },
+};
 
 function PhoneSection({ agent: a, newestVersion, now }: { agent: AgentHealth; newestVersion: string | null; now: number }) {
   const device = deviceLine(a);
@@ -84,21 +92,17 @@ function PhoneSection({ agent: a, newestVersion, now }: { agent: AgentHealth; ne
         <p className="text-small text-muted">None reported.</p>
       ) : (
         <ul className="grid grid-cols-1 gap-[6px] sm:grid-cols-2">
-          {items.map((p) => (
-            <li
-              key={p.key}
-              className={`flex items-center justify-between gap-[8px] rounded-control px-[10px] py-[6px] ${
-                p.granted ? "bg-canvas" : "bg-danger-tint"
-              }`}
-            >
-              <span className={`min-w-0 truncate text-small ${p.granted ? "text-ink" : "font-bold text-danger-ink"}`} title={p.key}>
-                {p.label}
-              </span>
-              <span className={`shrink-0 text-small font-bold ${p.granted ? "text-success-ink" : "text-danger-ink"}`}>
-                {p.granted ? "✓ Granted" : "! Missing"}
-              </span>
-            </li>
-          ))}
+          {items.map((p) => {
+            const s = PERMISSION_STYLES[p.state];
+            return (
+              <li key={p.key} className={`flex items-center justify-between gap-[8px] rounded-control px-[10px] py-[6px] ${s.row}`}>
+                <span className={`min-w-0 truncate text-small ${s.label}`} title={p.key}>
+                  {p.label}
+                </span>
+                <span className={`shrink-0 text-small font-bold ${s.mark}`}>{s.text}</span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </>

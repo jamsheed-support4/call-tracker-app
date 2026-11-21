@@ -11,7 +11,7 @@ import pytest
 from app import models
 from app.core.constants import IST
 from app.db.session import SessionLocal
-from app.services.health_issues import IssueInput, build_issues
+from app.services.health_issues import IssueInput, build_issues, missing_permission_keys
 from conftest import add_device
 
 MON = date(2026, 11, 16)
@@ -21,9 +21,8 @@ STATUS = {
     "app_version": "1.3.4", "app_build": 8,
     "android_version": "14", "sdk_int": 34,
     "manufacturer": "samsung", "model": "SM-A156E",
-    "permissions": {"call_log": True, "phone_state": True, "contacts": True, "notifications": True,
-                    "notification_listener": True, "audio_files": True,
-                    "battery_unrestricted": False, "cube_installed": True},
+    "permissions": {"call_log": True, "contacts": True, "all_files_access": True,
+                    "battery_unrestricted": False, "notification_listener": True, "cube_installed": True},
 }
 
 
@@ -154,7 +153,7 @@ def test_health_returns_device_status_and_missing_permissions(api, admin, new_ag
     assert (n["app_version"], n["app_build"], n["android_version"], n["sdk_int"], n["manufacturer"], n["model"]) == \
         ("1.3.4", 8, "14", 34, "samsung", "SM-A156E")
     assert n["permissions"][:2] == [{"key": "call_log", "granted": True, "label": "Call log"},
-                                    {"key": "phone_state", "granted": True, "label": "Phone state"}]
+                                    {"key": "contacts", "granted": True, "label": "Contacts"}]
     assert [p["key"] for p in n["permissions"]] == list(STATUS["permissions"])  # known keys: label-map order
     assert {p["key"]: p["label"] for p in n["permissions"]}["battery_unrestricted"] == "Battery: Unrestricted"
     assert n["missing_permissions"] == ["battery_unrestricted"]
@@ -200,7 +199,7 @@ def test_health_uses_the_active_phone_only(api, admin, agent):
     assert (h["permissions"], h["missing_permissions"]) == (None, [])
 
 
-@pytest.mark.parametrize("perms", [None, {"call_log": False, "phone_state": False, "battery_unrestricted": False}])
+@pytest.mark.parametrize("perms", [None, {"call_log": False, "all_files_access": False, "battery_unrestricted": False}])
 def test_device_status_never_affects_status(api, admin, agent, frozen_clock, perms):
     frozen_clock(IN_OFFICE)
     heartbeat(api, agent, **({} if perms is None else {"device_status": {"permissions": perms}}))
@@ -230,6 +229,14 @@ def test_missing_permissions_issue_labels_and_severity():
         ("permissions_missing", "medium", "Missing on the phone: Battery: Unrestricted, exact_alarms")
     [i] = build_issues(replace(OK, missing_permissions=["call_log", "cube_installed"]), IN_OFFICE)
     assert (i.severity, i.title) == ("high", "Missing on the phone: Call log, Cube ACR installed")
+    [i] = build_issues(replace(OK, missing_permissions=["all_files_access"]), IN_OFFICE)
+    assert (i.severity, i.title) == ("high", "Missing on the phone: Files: All files access")
+    assert "recordings" in i.detail
+    [i] = build_issues(replace(OK, missing_permissions=["phone_state"]), IN_OFFICE)  # not critical any more
+    assert (i.severity, i.title) == ("medium", "Missing on the phone: Phone state")
+    for key in ("battery_unrestricted", "notification_listener", "cube_installed"):
+        [i] = build_issues(replace(OK, missing_permissions=[key]), IN_OFFICE)
+        assert i.severity == "medium", key
     assert build_issues(OK, IN_OFFICE) == []
 
 
@@ -239,7 +246,29 @@ def test_contacts_and_notification_access_are_not_reported_twice():
     no_access = replace(OK, recording_sources={**OK.recording_sources, "notification_access": False},
                         missing_permissions=["notification_listener"])
     assert [i.code for i in build_issues(no_access, IN_OFFICE)] == ["notification_access_off"]
-    # Without the WhatsApp issue, a missing notification listener still shows up.
-    no_wa = replace(OK, recording_sources={**OK.recording_sources, "whatsapp_tracking": False},
-                    missing_permissions=["notification_listener"])
-    assert [i.title for i in build_issues(no_wa, IN_OFFICE)] == ["Missing on the phone: Notification access"]
+    # Tracking on and no "Notification access is off" issue: the missing listener shows up.
+    unreported = replace(OK, recording_sources={**OK.recording_sources, "notification_access": None},
+                         missing_permissions=["notification_listener"])
+    assert [i.title for i in build_issues(unreported, IN_OFFICE)] == ["Missing on the phone: Notification access"]
+
+
+@pytest.mark.parametrize("tracking, counted", [(True, True), (False, False), (None, False)])
+def test_notification_listener_counts_only_while_whatsapp_tracking_is_on(tracking, counted):
+    perms = {"call_log": True, "notification_listener": False, "cube_installed": False}
+    sources = {} if tracking is None else {"whatsapp_tracking": tracking}
+    expected = ["notification_listener", "cube_installed"] if counted else ["cube_installed"]
+    assert missing_permission_keys(perms, sources) == expected
+    assert missing_permission_keys(perms, None) == ["cube_installed"]  # no recording_sources reported
+
+
+def test_health_skips_notification_listener_without_whatsapp_tracking(api, admin, new_agent):
+    on, off = new_agent(name="On"), new_agent(name="Off")
+    perms = {"call_log": True, "all_files_access": True, "notification_listener": False}
+    heartbeat(api, on, recording_sources={"whatsapp_tracking": True}, device_status={"permissions": perms})
+    heartbeat(api, off, recording_sources={"whatsapp_tracking": False}, device_status={"permissions": perms})
+    h = health(api, admin)
+    assert h["On"]["missing_permissions"] == ["notification_listener"]
+    assert h["Off"]["missing_permissions"] == []
+    assert "permissions_missing" not in [i["code"] for i in h["Off"]["issues"]]
+    # It is still listed (as not granted) so the panel can show it.
+    assert {p["key"]: p["granted"] for p in h["Off"]["permissions"]}["notification_listener"] is False

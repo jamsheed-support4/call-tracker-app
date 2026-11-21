@@ -71,7 +71,9 @@ class AgentHealth(BaseModel):
     manufacturer: Optional[str] = None  # "samsung"
     model: Optional[str] = None  # "SM-A156E"
     permissions: Optional[list[PermissionStatus]] = None  # known keys first, then A-Z; null = not reported (old app)
-    missing_permissions: list[str] = []  # the keys in permissions that are false
+    # The keys in permissions that are false and count (notification_listener
+    # only while WhatsApp tracking is on).
+    missing_permissions: list[str] = []
     device_status_at: Optional[datetime] = None  # when device_status was last reported (IST)
     issues: list[HealthIssue]  # worst first
 

@@ -276,7 +276,7 @@ def agent_health(
         wa_recordings = min(r.wa_recordings, r.wa_answered)
         st = status_svc.agent_status(r.last_seen_at, now)
         o = offline[r.id]
-        missing_permissions = missing_permission_keys(r.permissions)
+        missing_permissions = missing_permission_keys(r.permissions, r.recording_sources)
         issues = build_issues(IssueInput(
             status=st.status, last_seen_at=r.last_seen_at, agent_created_at=r.created_at,
             offline_count_today=o["offline_count_today"], offline_minutes_today=o["offline_minutes_today"],

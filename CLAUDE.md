@@ -186,10 +186,15 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   (`manufacturer` falls back to the pairing `brand`; `permissions` as a list
   of `{key, granted, label}`: known keys in label-map order, then unknown A–Z,
   since JSONB doesn't keep the app's order) plus `missing_permissions`
-  (keys that are false) and a `permissions_missing` issue (high for
-  `call_log` / `phone_state`, else medium; `cube_installed` false counts too,
-  as Cube ACR is installed on almost every phone; contacts, and notification
-  access when `notification_access_off` fired, aren't repeated). Permission
+  (keys that are false; `notification_listener` only while
+  `recording_sources.whatsapp_tracking` is true) and a `permissions_missing`
+  issue (high for `call_log` / `all_files_access`, else medium;
+  `cube_installed` false counts too, as Cube ACR is installed on almost every
+  phone; contacts, and notification access when `notification_access_off`
+  fired, aren't repeated). App 1.3.3 sends `call_log`, `contacts`,
+  `all_files_access`, `battery_unrestricted`, `notification_listener`,
+  `cube_installed`; the `phone_state` / `notifications` / `audio_files` labels
+  are kept for later apps. The panel shows a not-counted key as "Off · not needed". Permission
   labels live only in `health_issues.PERMISSION_LABELS` (unknown key = the
   key); the dashboard uses the API's label, falling back to the key. The dashboard shows "App · Android · phone", the permissions
   (Granted / Missing / "Unknown (old app)") and "Update app" when the phone
