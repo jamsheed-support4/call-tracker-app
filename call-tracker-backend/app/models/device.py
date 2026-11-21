@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, ForeignKey, Index, text
+from sqlalchemy import Boolean, Column, String, DateTime, ForeignKey, Index, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
@@ -33,6 +33,9 @@ class Device(Base):
     # notification_access, whatsapp_notifications_suspect}. NULL until it
     # reports (old app versions never do).
     recording_sources = Column(JSONB)
+    # Whether the app may read contacts (v1.3.3+ heartbeat). NULL = never
+    # reported (older app versions): unknown.
+    contacts_permission = Column(Boolean)
 
     user = relationship("User", back_populates="devices")
     calls = relationship("Call", back_populates="device")

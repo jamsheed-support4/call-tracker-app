@@ -66,11 +66,24 @@ def _lenient_app_version(value: Any) -> Optional[str]:
     return value.strip()
 
 
+def _lenient_contacts_permission(value: Any) -> Optional[bool]:
+    """contacts_permission as sent (a JSON true/false), or None (= not
+    reported: the stored value is kept). Anything else is logged and ignored."""
+    if value is None or isinstance(value, bool):
+        return value
+    logging.warning("Ignoring invalid contacts_permission %r", value)
+    return None
+
+
 class HeartbeatIn(BaseModel):
     """Optional body of /sync/heartbeat (old app versions send none). An
-    invalid recording_sources or app_version is logged and ignored, never a 422."""
+    invalid recording_sources, app_version or contacts_permission is logged and
+    ignored, never a 422."""
     recording_sources: Optional[RecordingSources] = None
     app_version: Optional[str] = None  # the app's versionName, e.g. "1.3.1"
+    # The app may read contacts (v1.3.3+); missing = not reported (unknown).
+    contacts_permission: Optional[bool] = None
 
     _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)
     _version_lenient = field_validator("app_version", mode="before")(_lenient_app_version)
+    _contacts_lenient = field_validator("contacts_permission", mode="before")(_lenient_contacts_permission)

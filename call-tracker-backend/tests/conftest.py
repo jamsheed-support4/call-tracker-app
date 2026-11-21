@@ -307,7 +307,8 @@ def add_device(user_id, **fields):
 def add_call(agent, direction="outgoing", started_at=None, duration=60,
              number="+919800000001", contact_name=None, status=None,
              created_at=None, client_call_id=None, device_id=None, user_id=None,
-             phone_normalized=..., channel="phone", client_key=None, source=None):
+             phone_normalized=..., channel="phone", client_key=None, source=None,
+             is_group=None):
     """Insert a call directly (status and phone_normalized default to what
     /calls/batch would set)."""
     db = SessionLocal()
@@ -318,6 +319,7 @@ def add_call(agent, direction="outgoing", started_at=None, duration=60,
         channel=channel,
         client_key=client_key,
         source=source,
+        is_group=is_group,
         phone_number=number,
         phone_normalized=normalize_phone(number) if phone_normalized is ... else phone_normalized,
         contact_name=contact_name,

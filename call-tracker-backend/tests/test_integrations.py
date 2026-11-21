@@ -114,6 +114,7 @@ def test_call_shape(api, key, agent, fake_storage):
             "has_recording": True,
             "channel": "phone",
             "contact_name": None,
+            "is_group": None,
         }],
         "total": 1, "page": 1, "page_size": 50,
     }

@@ -20,7 +20,8 @@ same contact, never this call. Then:
 - The notification call was answered (talk time, not missed/rejected/blocked)
   and has no recording yet: MERGE. The notification call keeps its type,
   direction and duration (and gets the Cube call's number if it had none); the
-  Cube call's recording (or its too_large status) moves to it; the Cube row is
+  Cube call's recording (or its too_large status) moves to it (is_group stays
+  the notification call's: a Cube file can't tell a group call); the Cube row is
   deleted, and a CallKeyAlias maps the Cube call's client_key to the kept
   call, so the phone that made it can still resend it (skipped) and upload its
   recording under that key (attached to the kept call). Of several matching
@@ -323,6 +324,37 @@ def _drop(db: Session, cube: models.Call) -> list[str]:
         db.delete(rec)
         db.flush()
     db.delete(cube)
+    return keys
+
+
+class NotACubeCall(ValueError):
+    """A call given to drop by hand isn't a WhatsApp Cube call (or doesn't exist)."""
+
+
+def check_droppable(call: Optional[models.Call], call_id: str) -> models.Call:
+    """The call, if it can be dropped by hand: it exists and is channel
+    'whatsapp', source 'cube'. Raises NotACubeCall otherwise."""
+    if call is None:
+        raise NotACubeCall(f"call {call_id} not found")
+    if call.channel != CHANNEL_WHATSAPP or call.source != "cube":
+        raise NotACubeCall(f"call {call_id} is channel={call.channel!r}, source={call.source!r}: "
+                           "only WhatsApp Cube calls (channel 'whatsapp', source 'cube') can be dropped")
+    return call
+
+
+def drop_cube_call(db: Session, call: models.Call) -> list[str]:
+    """Drop one WhatsApp Cube call by hand (scripts/merge_whatsapp_duplicates.py
+    --drop-cube-call) the same way as a ringing drop: the row and its recording
+    row are deleted and a WARNING logged, in the caller's transaction (flushed,
+    not committed). Returns the storage keys to delete after the commit
+    (delete_stored). Raises NotACubeCall for anything but a WhatsApp Cube call."""
+    check_droppable(call, call.id)
+    log.warning("WhatsApp Cube call dropped by hand: cube call %s [%s, %s, %ss, rec=%s] %r on device %s",
+                call.id, call.started_at.isoformat(timespec="seconds") if call.started_at else "?",
+                call.direction, call.duration_sec or 0, call.recording_status,
+                call.contact_name, call.device_id)
+    keys = _drop(db, call)
+    db.flush()
     return keys
 
 

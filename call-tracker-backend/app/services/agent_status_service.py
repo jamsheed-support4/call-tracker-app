@@ -58,7 +58,8 @@ def agent_status(last_seen: Optional[datetime], now: datetime,
 
 def active_phone_subquery(db: Session):
     """Per user with an active device: last_seen_at (heartbeat, else newest
-    call received from it), recording_sources and app_version. A replaced
+    call received from it), recording_sources, app_version and
+    contacts_permission. A replaced
     phone's heartbeats or calls never make the new one look alive."""
     Device, Call = models.Device, models.Call
     return (
@@ -67,6 +68,7 @@ def active_phone_subquery(db: Session):
             func.coalesce(func.max(Device.last_synced_at), func.max(Call.created_at)).label("last_seen_at"),
             Device.recording_sources.label("recording_sources"),
             Device.app_version.label("app_version"),
+            Device.contacts_permission.label("contacts_permission"),
         )
         .outerjoin(Call, Call.device_id == Device.id)
         .filter(Device.deactivated_at.is_(None))

@@ -39,6 +39,7 @@ class IntegrationCallOut(BaseModel):
     has_recording: bool
     channel: str                  # phone / whatsapp
     contact_name: Optional[str]   # as the phone had it saved; null if not a saved contact
+    is_group: Optional[bool] = None  # WhatsApp group call; null = not reported (older apps, phone calls)
 
     @classmethod
     def from_call(cls, found: IntegrationCall) -> "IntegrationCallOut":
@@ -55,6 +56,7 @@ class IntegrationCallOut(BaseModel):
             has_recording=found.has_recording,
             channel=c.channel,
             contact_name=c.contact_name,
+            is_group=c.is_group,
         )
 
 

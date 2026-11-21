@@ -1,5 +1,6 @@
+import logging
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, computed_field, field_validator, model_validator
 
@@ -34,6 +35,18 @@ class CallIn(BaseModel):
     channel: Optional[Channel] = None     # None (old app) = phone
     client_key: Optional[str] = None      # WhatsApp only: the app's id for the call
     source: Optional[WhatsAppSource] = None  # WhatsApp only: how the record was made
+    # WhatsApp only: a group call (app v1.3.3+); None = not reported.
+    is_group: Optional[bool] = None
+
+    @field_validator("is_group", mode="before")
+    @classmethod
+    def _lenient_is_group(cls, v: Any) -> Optional[bool]:
+        # A JSON true/false, or None. Anything else is logged and ignored:
+        # a bad flag must not fail a sync.
+        if v is None or isinstance(v, bool):
+            return v
+        logging.warning("Ignoring invalid is_group %r", v)
+        return None
 
     @field_validator("contact_name")
     @classmethod
@@ -57,6 +70,7 @@ class CallIn(BaseModel):
             # Only WhatsApp calls carry these.
             self.client_key = None
             self.source = None
+            self.is_group = None
             if channel_sent and normalize_direction(self.direction) == UNKNOWN_DIRECTION:
                 raise ValueError("direction 'unknown' is only allowed for WhatsApp calls")
         return self
@@ -81,6 +95,7 @@ class CallOut(BaseModel):
     agent_name: Optional[str] = None
     channel: str = CHANNEL_PHONE            # phone / whatsapp
     source: Optional[str] = None            # WhatsApp: notification / cube
+    is_group: Optional[bool] = None         # WhatsApp group call; null = not reported / phone
     # What the dashboard's Recording column shows (call_service.recording_state):
     # uploaded / pending / no_recording / not_found / too_large / none.
     recording_state: Optional[str] = None

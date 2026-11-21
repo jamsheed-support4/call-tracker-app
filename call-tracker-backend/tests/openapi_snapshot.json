@@ -33,6 +33,17 @@
             "title": "Checks Today",
             "type": "array"
           },
+          "contacts_permission": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contacts Permission"
+          },
           "coverage": {
             "anyOf": [
               {
@@ -658,6 +669,17 @@
             "title": "Duration Sec",
             "type": "integer"
           },
+          "is_group": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Group"
+          },
           "phone_number": {
             "anyOf": [
               {
@@ -737,6 +759,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "is_group": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Group"
           },
           "outcome": {
             "description": "'unanswered' for an outgoing call with 0 s, otherwise the direction\n(trimmed, lower-case). Derived, never stored; direction is unchanged.",
@@ -1108,7 +1141,7 @@
         "type": "object"
       },
       "HeartbeatIn": {
-        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources or app_version is logged and ignored, never a 422.",
+        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources, app_version or contacts_permission is logged and\nignored, never a 422.",
         "properties": {
           "app_version": {
             "anyOf": [
@@ -1120,6 +1153,17 @@
               }
             ],
             "title": "App Version"
+          },
+          "contacts_permission": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contacts Permission"
           },
           "recording_sources": {
             "anyOf": [
@@ -1240,6 +1284,17 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "is_group": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Group"
           },
           "outcome": {
             "title": "Outcome",

@@ -25,7 +25,7 @@ NO_WHATSAPP = {"total_calls": 0, "total_minutes": 0.0, "missed_calls": 0, "unans
 NO_WHATSAPP_HEALTH = {
     "whatsapp_answered_calls": 0, "whatsapp_recordings": 0, "whatsapp_missing": 0,
     "whatsapp_uploading": 0, "whatsapp_coverage": None, "whatsapp_recording_badge": "no_calls",
-    "recording_sources": None, "app_version": None,
+    "recording_sources": None, "app_version": None, "contacts_permission": None,
 }
 # New-style fields checked separately (status, offline stats, issues).
 STATUS_FIELDS = ("status", "offline_since", "app_active", "offline_count_today",

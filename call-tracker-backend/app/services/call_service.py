@@ -110,6 +110,7 @@ def _call_row(device_id: str, user_id: str, call: Mapping[str, Any]) -> dict:
         "channel": call.get("channel") or CHANNEL_PHONE,
         "client_key": call.get("client_key"),
         "source": call.get("source"),
+        "is_group": call.get("is_group"),
         # Only calls with talk time that can have audio are asked for:
         # incoming/outgoing, and Cube-only WhatsApp calls (wants_recording).
         "recording_status": "pending" if duration > 0 and wants_recording(
@@ -128,7 +129,7 @@ def receive_batch(
 
     Each call is a mapping with client_call_id, direction, started_at and
     optionally phone_number, contact_name, duration_sec, channel (default
-    'phone'), and for WhatsApp calls client_key and source (schemas.calls.CallIn
+    'phone'), and for WhatsApp calls client_key, source and is_group (schemas.calls.CallIn
     has already checked them and set a WhatsApp call's client_call_id to
     'wa:' + client_key). Calls are filed under user_id (the authenticated
     user), never under anything the phone claims.

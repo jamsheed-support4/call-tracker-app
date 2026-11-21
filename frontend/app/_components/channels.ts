@@ -11,6 +11,12 @@ export const CHANNEL_OPTIONS: { value: ChannelFilter; label: string }[] = [
   { value: "whatsapp", label: "WhatsApp" },
 ];
 
+// A WhatsApp group call gets a "Group" tag. Only a reported true counts:
+// null/absent (older apps and backends) and phone calls get none.
+export function isGroupCall(call: { channel?: Channel | null; is_group?: boolean | null }): boolean {
+  return call.channel === "whatsapp" && call.is_group === true;
+}
+
 // ?channel=phone|whatsapp; anything else (or none) is all channels.
 export function channelFromParam(v: string | null): ChannelFilter {
   return v === "phone" || v === "whatsapp" ? v : "all";

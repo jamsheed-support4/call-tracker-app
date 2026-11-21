@@ -52,7 +52,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0006_call_key_aliases`.
+  applies it to production. Head on `main`: `0007_contacts_perm_is_group`.
 
 ## How key things work (don't reinvent these)
 
@@ -103,7 +103,16 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   Cube file matching no call: under 5 s → dropped ("WhatsApp short Cube call
   dropped"), else it stays a Cube-only call.
   Existing pairs: `scripts/merge_whatsapp_duplicates.py`
-  (dry run by default, `--apply` after a backup).
+  (dry run by default, `--apply` after a backup). `--drop-cube-call <call_id>`
+  (repeatable) drops just those calls by hand, like a ringing drop (row +
+  stored recording, WARNING "dropped by hand"); refused, with nothing
+  dropped, unless every id is channel 'whatsapp' + source 'cube'.
+- **WhatsApp group calls:** `/calls/batch` accepts optional `is_group` on
+  WhatsApp calls (app v1.3.3+; missing = NULL = not reported; ignored on phone
+  calls; a non-boolean is logged and ignored, never a 422), stored on
+  `calls.is_group` and returned by `/admin/calls` and `/integrations/calls`.
+  A merge keeps the notification call's `is_group`. The dashboard shows a
+  "Group" tag next to the WhatsApp badge when it is true.
 - **Agent attribution:** `/calls/batch` attributes calls to the
   authenticated user (`user.id` from the token), ignoring any user_id in the
   body — tamper-proof.
@@ -160,6 +169,10 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `local-dev-job-token`. Admin API: `/admin/alerts*`,
   `/admin/agents/{id}/status-history`. `LATEST_APP_VERSION` drives the
   `app_outdated` issue (heartbeat now accepts `app_version`).
+  Heartbeat also accepts `contacts_permission` (app v1.3.3+; stored on the
+  device, missing = keep / NULL = unknown, invalid = ignored). `/admin/health`
+  returns it per agent with a `contacts_permission_missing` issue when false;
+  it never affects Online/Offline.
 
 ## Guardrails — do NOT change unless the task explicitly asks
 

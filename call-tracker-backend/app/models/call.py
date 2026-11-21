@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    CheckConstraint, Column, String, Integer, DateTime, ForeignKey, UniqueConstraint, Index,
+    Boolean, CheckConstraint, Column, String, Integer, DateTime, ForeignKey, UniqueConstraint, Index,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -35,6 +35,9 @@ class Call(Base):
     # WhatsApp only: the app's own id for the call (client_call_id is then
     # 'wa:' + client_key). NULL for phone calls.
     client_key = Column(String)
+    # WhatsApp only: a group call (app v1.3.3+). NULL = not reported (older
+    # app versions, and every phone call).
+    is_group = Column(Boolean)
 
     device = relationship("Device", back_populates="calls")
     user = relationship("User", back_populates="calls")

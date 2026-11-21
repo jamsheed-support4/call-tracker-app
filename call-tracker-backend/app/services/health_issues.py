@@ -32,6 +32,7 @@ FIX_NO_WA_CALLS = ("If the agent uses WhatsApp for calls, check WhatsApp call no
                    "and Dialync still has notification access.")
 FIX_NO_WA_RECORDINGS = "Check Cube ACR is installed, recording WhatsApp calls, and its folder is selected in Dialync."
 FIX_SETUP = "Update Dialync to the latest version and open it once so it reports the phone's setup."
+FIX_CONTACTS = "On the phone: Settings → Apps → Dialync → Permissions → Contacts → Allow."
 FIX_OUTDATED = "Install the latest Dialync APK on the phone, then open it once."
 
 
@@ -89,6 +90,7 @@ class IssueInput:
     whatsapp_uploaded_any: int
     recording_sources: Optional[dict]
     app_version: Optional[str]
+    contacts_permission: Optional[bool] = None  # None: not reported (older app)
 
 
 def build_issues(i: IssueInput, now: datetime,
@@ -159,6 +161,12 @@ def build_issues(i: IssueInput, now: datetime,
                             f"No WhatsApp recording in {_plural(i.days, 'day')}",
                             "WhatsApp recording is on but no WhatsApp recording was uploaded.",
                             FIX_NO_WA_RECORDINGS))
+
+    if i.contacts_permission is False:
+        issues.append(Issue("contacts_permission_missing", MEDIUM,
+                            "Contacts access is missing",
+                            "Without it, WhatsApp calls with saved contacts are synced without a number.",
+                            FIX_CONTACTS))
 
     latest = config.parse_version(s.latest_app_version)
     current = config.parse_version(i.app_version)

@@ -12,6 +12,8 @@ export type Call = {
   // Absent from backends older than the WhatsApp release: treat as "phone".
   channel?: Channel;
   source?: string | null; // WhatsApp: "notification" / "cube"
+  // WhatsApp group call (app v1.3.3+); null = not reported. Absent from older backends.
+  is_group?: boolean | null;
   // Derived by the backend: "unanswered" for an outgoing call with 0 s, otherwise
   // the direction (trimmed, lower-case). Absent from older backends.
   outcome?: string;
@@ -384,6 +386,8 @@ export type AgentHealth = {
   whatsapp_coverage?: number | null;
   whatsapp_recording_badge?: RecordingBadge;
   recording_sources?: RecordingSources | null; // the active phone's last report; null if never
+  // Contacts access on the active phone (app v1.3.3+); null/absent = unknown (older app).
+  contacts_permission?: boolean | null;
 };
 
 // What the agent's active phone tracks and records, as its app last reported.
