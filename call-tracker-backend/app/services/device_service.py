@@ -217,15 +217,25 @@ def connect_device(
                    resume_from=resume_from(db, agent.id))
 
 
+# DeviceStatus fields stored as device columns of the same name.
+DEVICE_STATUS_COLUMNS = ("app_version", "app_build", "android_version", "sdk_int",
+                         "manufacturer", "model", "permissions")
+
+
 def record_heartbeat(
     db: Session, user: models.User, *, recording_sources: Optional[dict] = None,
     app_version: Optional[str] = None, contacts_permission: Optional[bool] = None,
+    device_status: Optional[dict] = None,
 ) -> Optional[datetime]:
     """Stamp the user's active device as seen now ("last seen"; replaced phones
     keep their last stamp), and store recording_sources / app_version /
-    contacts_permission on it when reported (None keeps what it has). Also ends the agent's open offline
-    episode. Any hour, any day: office hours never block this. Returns the
-    time (UTC), or None if the user has no active device. Commits."""
+    contacts_permission / device_status on it when reported (None keeps what
+    it has). device_status is DeviceStatus.stored(): its reported fields
+    replace the matching columns (its app_version wins over the top-level
+    one, its permissions replace the stored set and fill contacts_permission
+    from "contacts"), and device_status_at is stamped. Also ends the agent's
+    open offline episode. Any hour, any day: office hours never block this.
+    Returns the time (UTC), or None if the user has no active device. Commits."""
     now = clock.now()
     values = {models.Device.last_synced_at: now}
     if recording_sources is not None:
@@ -234,6 +244,14 @@ def record_heartbeat(
         values[models.Device.app_version] = app_version
     if contacts_permission is not None:
         values[models.Device.contacts_permission] = contacts_permission
+    if device_status is not None:
+        for name in DEVICE_STATUS_COLUMNS:
+            if device_status.get(name) is not None:
+                values[getattr(models.Device, name)] = device_status[name]
+        contacts = (device_status.get("permissions") or {}).get("contacts")
+        if isinstance(contacts, bool):
+            values[models.Device.contacts_permission] = contacts
+        values[models.Device.device_status_at] = now
     updated = (
         db.query(models.Device)
         .filter(active_device_filter(user.id))

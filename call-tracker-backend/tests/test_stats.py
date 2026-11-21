@@ -30,7 +30,10 @@ NO_WHATSAPP_HEALTH = {
 # New-style fields checked separately (status, offline stats, issues).
 STATUS_FIELDS = ("status", "offline_since", "app_active", "offline_count_today",
                  "offline_minutes_today", "offline_count_7d", "online_rate_7d",
-                 "calls_after_hours_7d", "checks_today", "issues")
+                 "calls_after_hours_7d", "checks_today", "issues",
+                 # device_status (tests/test_device_status.py); model etc. come from pairing here
+                 "app_build", "android_version", "sdk_int", "manufacturer", "model",
+                 "permissions", "missing_permissions", "device_status_at")
 
 
 def split_status(a: dict) -> dict:

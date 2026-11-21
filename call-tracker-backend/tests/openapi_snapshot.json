@@ -3,6 +3,17 @@
     "schemas": {
       "AgentHealth": {
         "properties": {
+          "android_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Android Version"
+          },
           "answered_calls": {
             "title": "Answered Calls",
             "type": "integer"
@@ -10,6 +21,17 @@
           "app_active": {
             "title": "App Active",
             "type": "boolean"
+          },
+          "app_build": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Build"
           },
           "app_version": {
             "anyOf": [
@@ -55,6 +77,18 @@
             ],
             "title": "Coverage"
           },
+          "device_status_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Status At"
+          },
           "issues": {
             "items": {
               "$ref": "#/components/schemas/HealthIssue"
@@ -86,9 +120,39 @@
             ],
             "title": "Last Synced At"
           },
+          "manufacturer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manufacturer"
+          },
           "missing": {
             "title": "Missing",
             "type": "integer"
+          },
+          "missing_permissions": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Permissions",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
           },
           "name": {
             "title": "Name",
@@ -129,6 +193,20 @@
             ],
             "title": "Online Rate 7D"
           },
+          "permissions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions"
+          },
           "recording_badge": {
             "title": "Recording Badge",
             "type": "string"
@@ -146,6 +224,17 @@
           "recordings": {
             "title": "Recordings",
             "type": "integer"
+          },
+          "sdk_int": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Int"
           },
           "status": {
             "enum": [
@@ -1032,6 +1121,93 @@
         "title": "DeviceIn",
         "type": "object"
       },
+      "DeviceStatus": {
+        "description": "What the phone reports about itself (app v1.3.4+). Every field is\noptional and parsed on its own: an invalid one is logged and ignored (the\nstored value is kept), never a 422.",
+        "properties": {
+          "android_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Android Version"
+          },
+          "app_build": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Build"
+          },
+          "app_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Version"
+          },
+          "manufacturer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manufacturer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions"
+          },
+          "sdk_int": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sdk Int"
+          }
+        },
+        "title": "DeviceStatus",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1141,7 +1317,7 @@
         "type": "object"
       },
       "HeartbeatIn": {
-        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources, app_version or contacts_permission is logged and\nignored, never a 422.",
+        "description": "Optional body of /sync/heartbeat (old app versions send none). An\ninvalid recording_sources, app_version, contacts_permission or\ndevice_status field is logged and ignored, never a 422.",
         "properties": {
           "app_version": {
             "anyOf": [
@@ -1164,6 +1340,16 @@
               }
             ],
             "title": "Contacts Permission"
+          },
+          "device_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "recording_sources": {
             "anyOf": [

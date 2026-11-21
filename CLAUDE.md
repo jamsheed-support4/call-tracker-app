@@ -52,7 +52,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0007_contacts_perm_is_group`.
+  applies it to production. Head on `main`: `0008_device_status`.
 
 ## How key things work (don't reinvent these)
 
@@ -173,6 +173,25 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   device, missing = keep / NULL = unknown, invalid = ignored). `/admin/health`
   returns it per agent with a `contacts_permission_missing` issue when false;
   it never affects Online/Offline.
+  Heartbeat also accepts `device_status` (app v1.3.4+): `app_version`,
+  `app_build`, `android_version`, `sdk_int`, `manufacturer`, `model`,
+  `permissions` (`{"<key>": bool}`, keys defined by the app; unknown keys
+  stored as sent). Each field is parsed on its own (invalid = logged and
+  ignored, never a 422; missing = keep). Stored on the active device
+  (`app_version` / `android_version` / `model` reuse the pairing columns;
+  new: `app_build`, `sdk_int`, `manufacturer`, `permissions` JSONB,
+  `device_status_at`); its `app_version` wins over the top-level one, a
+  reported `permissions` replaces the stored set, and `permissions.contacts`
+  fills `contacts_permission`. `/admin/health` returns these per agent
+  (`manufacturer` falls back to the pairing `brand`) plus `missing_permissions`
+  (keys that are false) and a `permissions_missing` issue (high for
+  `call_log` / `phone_state`, else medium; contacts, and notification access
+  when `notification_access_off` fired, aren't repeated). Permission labels:
+  `health_issues.PERMISSION_LABELS` and the dashboard's `logic.ts` (keep in
+  sync). The dashboard shows "App · Android · phone", the permissions
+  (Granted / Missing / "Unknown (old app)") and "Update app" when the phone
+  runs a version older than the newest any agent's phone reports. Never
+  affects Online/Offline.
 
 ## Guardrails — do NOT change unless the task explicitly asks
 
@@ -226,6 +245,8 @@ that way.
 - WhatsApp health flags: the 7-day "no WhatsApp call / no WhatsApp recording"
   checks are now backend issues on `/admin/health` (no per-phone queries);
   `last_whatsapp_call_at` itself is still not returned.
+- Android app: send `device_status` in `/sync/heartbeat` (v1.3.4) so the
+  dashboard shows versions, model and permissions.
 - Android app: send `app_version` (versionName) in `/sync/heartbeat` so the
   `app_outdated` issue works, and set `LATEST_APP_VERSION` on Render. The
   15-minute WorkManager heartbeat is what makes the 30-minute Offline rule

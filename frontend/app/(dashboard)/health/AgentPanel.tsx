@@ -10,9 +10,12 @@ import { useToast } from "@/app/_components/ToastProvider";
 import { formatCount } from "@/app/_components/format";
 import { ago, istFull } from "@/app/_components/live";
 import {
+  deviceLine,
   fixMessage,
+  needsAppUpdate,
   offlineTodayText,
   pct,
+  permissionItems,
   setupChecklist,
   timelineLabels,
   type CheckState,
@@ -44,6 +47,61 @@ function StatTile({ value, label, detail }: { value: string; label: string; deta
       <p className="text-small text-muted">{label}</p>
       {detail && <p className="text-small text-muted">{detail}</p>}
     </div>
+  );
+}
+
+function PhoneSection({ agent: a, newestVersion, now }: { agent: AgentHealth; newestVersion: string | null; now: number }) {
+  const device = deviceLine(a);
+  const items = permissionItems(a);
+  const update = needsAppUpdate(a, newestVersion);
+  return (
+    <>
+      <p className="text-body text-ink">{device ?? "Not reported"}</p>
+      {a.device_status_at && (
+        <p className="text-small text-muted" title={istFull(a.device_status_at)}>
+          Reported {ago(now - Date.parse(a.device_status_at))}
+          {a.app_build != null && ` · build ${a.app_build}`}
+          {a.sdk_int != null && ` · SDK ${a.sdk_int}`}
+        </p>
+      )}
+      {update && (
+        <p className="mt-[8px] rounded-control bg-warning-tint px-[12px] py-[8px] text-small text-warning-ink">
+          <span className="font-bold">Update app: </span>
+          another phone already runs Dialync {newestVersion}. Install the latest APK, then open it once.
+        </p>
+      )}
+      <h4 className="mb-[8px] mt-[14px] text-small font-bold text-muted">Permissions</h4>
+      {items === null ? (
+        <p className="flex items-center gap-[10px]">
+          <span className={`inline-flex shrink-0 rounded-control px-[8px] py-[2px] text-small font-bold ${CHECK_STYLES.unknown.className}`}>
+            Unknown (old app)
+          </span>
+          <span className="text-small text-muted">
+            {a.status === "never_synced" ? "The phone hasn't synced yet." : "Dialync 1.3.4 and later report them."}
+          </span>
+        </p>
+      ) : items.length === 0 ? (
+        <p className="text-small text-muted">None reported.</p>
+      ) : (
+        <ul className="grid grid-cols-1 gap-[6px] sm:grid-cols-2">
+          {items.map((p) => (
+            <li
+              key={p.key}
+              className={`flex items-center justify-between gap-[8px] rounded-control px-[10px] py-[6px] ${
+                p.granted ? "bg-canvas" : "bg-danger-tint"
+              }`}
+            >
+              <span className={`min-w-0 truncate text-small ${p.granted ? "text-ink" : "font-bold text-danger-ink"}`} title={p.key}>
+                {p.label}
+              </span>
+              <span className={`shrink-0 text-small font-bold ${p.granted ? "text-success-ink" : "text-danger-ink"}`}>
+                {p.granted ? "✓ Granted" : "! Missing"}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -97,12 +155,15 @@ export default function AgentPanel({
   report,
   slots,
   now,
+  newestVersion,
   onClose,
 }: {
   agent: AgentHealth;
   report: HealthReport;
   slots: Slot[];
   now: number;
+  newestVersion: string | null; // newest app version any phone reports
+
   onClose: () => void;
 }) {
   const toast = useToast();
@@ -233,6 +294,10 @@ export default function AgentPanel({
           {slots.length > 0 && (
             <p className={`mt-[8px] text-small ${off ? "text-danger-ink" : "text-muted"}`}>{off ?? "No offline time today"}</p>
           )}
+        </Section>
+
+        <Section title="Phone">
+          <PhoneSection agent={a} newestVersion={newestVersion} now={now} />
         </Section>
 
         <Section title="Phone setup">

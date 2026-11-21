@@ -1,7 +1,7 @@
 import logging
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ValidationError, ValidatorFunctionWrapHandler, field_validator
+from pydantic import BaseModel, ValidationError, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
 
 
 class RecordingSources(BaseModel):
@@ -75,15 +75,96 @@ def _lenient_contacts_permission(value: Any) -> Optional[bool]:
     return None
 
 
+MAX_DEVICE_TEXT_LENGTH = 64
+MAX_PERMISSION_KEYS = 50
+MAX_PERMISSION_KEY_LENGTH = 64
+
+
+def _lenient_text(value: Any, info: ValidationInfo) -> Optional[str]:
+    """A short string, trimmed, or None (not reported) when missing/invalid."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_DEVICE_TEXT_LENGTH:
+        logging.warning("Ignoring invalid device_status.%s %r", info.field_name, value)
+        return None
+    return value.strip()
+
+
+def _lenient_int(value: Any, info: ValidationInfo) -> Optional[int]:
+    """A non-negative JSON integer, or None (not reported) when missing/invalid."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**31:
+        logging.warning("Ignoring invalid device_status.%s %r", info.field_name, value)
+        return None
+    return value
+
+
+def _lenient_permissions(value: Any) -> Optional[dict[str, bool]]:
+    """{"<key>": true/false} as sent. Keys are the app's own (unknown keys are
+    kept as they are); an entry whose value isn't a JSON boolean is dropped.
+    Not an object (or nothing valid in it) = not reported."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        logging.warning("Ignoring invalid device_status.permissions %r", value)
+        return None
+    kept: dict[str, bool] = {}
+    for key, granted in value.items():
+        if (len(kept) < MAX_PERMISSION_KEYS and isinstance(key, str) and key.strip()
+                and len(key.strip()) <= MAX_PERMISSION_KEY_LENGTH and isinstance(granted, bool)):
+            kept[key.strip()] = granted
+        else:
+            logging.warning("Ignoring invalid device_status.permissions entry %r: %r", key, granted)
+    return kept or None
+
+
+class DeviceStatus(BaseModel):
+    """What the phone reports about itself (app v1.3.4+). Every field is
+    optional and parsed on its own: an invalid one is logged and ignored (the
+    stored value is kept), never a 422."""
+    app_version: Optional[str] = None      # versionName, e.g. "1.3.3"
+    app_build: Optional[int] = None        # versionCode, e.g. 7
+    android_version: Optional[str] = None  # Build.VERSION.RELEASE, e.g. "14"
+    sdk_int: Optional[int] = None          # Build.VERSION.SDK_INT, e.g. 34
+    manufacturer: Optional[str] = None     # Build.MANUFACTURER, e.g. "samsung"
+    model: Optional[str] = None            # Build.MODEL, e.g. "SM-A156E"
+    # {"<key>": true/false}; keys defined by the app, unknown ones stored as sent.
+    permissions: Optional[dict[str, bool]] = None
+
+    _version_lenient = field_validator("app_version", mode="before")(_lenient_app_version)
+    _text_lenient = field_validator("android_version", "manufacturer", "model", mode="before")(_lenient_text)
+    _int_lenient = field_validator("app_build", "sdk_int", mode="before")(_lenient_int)
+    _permissions_lenient = field_validator("permissions", mode="before")(_lenient_permissions)
+
+    def stored(self) -> dict:
+        """The reported fields, as device column values (unreported left out)."""
+        return self.model_dump(exclude_none=True)
+
+
+def _lenient_device_status(value: Any, handler: ValidatorFunctionWrapHandler) -> Optional[DeviceStatus]:
+    """device_status as sent, or None (not reported) when it isn't an object."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        logging.warning("Ignoring invalid device_status %r", value)
+        return None
+    return handler(value)
+
+
 class HeartbeatIn(BaseModel):
     """Optional body of /sync/heartbeat (old app versions send none). An
-    invalid recording_sources, app_version or contacts_permission is logged and
-    ignored, never a 422."""
+    invalid recording_sources, app_version, contacts_permission or
+    device_status field is logged and ignored, never a 422."""
     recording_sources: Optional[RecordingSources] = None
     app_version: Optional[str] = None  # the app's versionName, e.g. "1.3.1"
     # The app may read contacts (v1.3.3+); missing = not reported (unknown).
     contacts_permission: Optional[bool] = None
+    # App version / build, Android version, manufacturer, model and
+    # permissions (v1.3.4+); missing = not reported (stored values kept).
+    device_status: Optional[DeviceStatus] = None
 
     _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)
     _version_lenient = field_validator("app_version", mode="before")(_lenient_app_version)
     _contacts_lenient = field_validator("contacts_permission", mode="before")(_lenient_contacts_permission)
+    _status_lenient = field_validator("device_status", mode="wrap")(_lenient_device_status)

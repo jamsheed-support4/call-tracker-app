@@ -4,15 +4,24 @@ import assert from "node:assert/strict";
 import type { AgentHealth, HealthIssue } from "@/lib/api";
 import {
   avatarIndex,
+  compareVersions,
   defaultTab,
+  deviceLine,
   fixMessage,
   formatMinutes,
   inTab,
   initials,
   matchesSearch,
+  missingPermissions,
+  needsAppUpdate,
+  newestAppVersion,
   officeHoursLabel,
   offlineTodayText,
   parseTab,
+  parseVersion,
+  permissionItems,
+  permissionLabel,
+  phoneName,
   rightNow,
   setupChecklist,
   slotsSummary,
@@ -214,4 +223,71 @@ test("contacts access: Granted / Missing / Unknown (old app)", () => {
   // It never changes the status the agent shows.
   const missing = agent({ name: "M", contacts_permission: false });
   assert.equal(missing.status, "online");
+});
+
+// ---------- phone: versions, model, permissions ----------
+
+const reported = agent({
+  name: "R",
+  app_version: "1.3.3",
+  app_build: 7,
+  android_version: "14",
+  sdk_int: 34,
+  manufacturer: "samsung",
+  model: "SM-A156E",
+  permissions: { call_log: true, battery_unrestricted: false, cube_installed: true, exact_alarms: false },
+  missing_permissions: ["battery_unrestricted", "exact_alarms"],
+});
+
+test("device line: App · Android · manufacturer + model, parts left out when unknown", () => {
+  assert.equal(deviceLine(reported), "App 1.3.3 · Android 14 · Samsung SM-A156E");
+  assert.equal(deviceLine(agent({ name: "O", app_version: "1.2.0" })), "App 1.2.0"); // old app, old backend
+  assert.equal(deviceLine(agent({ name: "N", app_version: null })), null);
+  assert.equal(phoneName({ manufacturer: "Google", model: "Google Pixel 8" }), "Google Pixel 8");
+  assert.equal(phoneName({ manufacturer: "Xiaomi", model: null }), "Xiaomi");
+  assert.equal(phoneName({ manufacturer: "  ", model: "CPH2491" }), "CPH2491");
+});
+
+test("permissions: friendly labels, unknown keys as-is, Missing first", () => {
+  assert.equal(permissionLabel("call_log"), "Call log");
+  assert.equal(permissionLabel("notification_listener"), "Notification access");
+  assert.equal(permissionLabel("battery_unrestricted"), "Battery: Unrestricted");
+  assert.equal(permissionLabel("cube_installed"), "Cube ACR installed");
+  assert.equal(permissionLabel("exact_alarms"), "exact_alarms");
+  assert.equal(permissionLabel("toString"), "toString"); // not a prototype lookup
+  assert.deepEqual(
+    permissionItems(reported)!.map((p) => [p.label, p.granted]),
+    [
+      ["Battery: Unrestricted", false],
+      ["exact_alarms", false],
+      ["Call log", true],
+      ["Cube ACR installed", true],
+    ],
+  );
+  assert.equal(permissionItems(agent({ name: "Old" })), null); // Unknown (old app)
+  assert.deepEqual(missingPermissions(reported), ["battery_unrestricted", "exact_alarms"]);
+  // An older backend without missing_permissions: derived from permissions.
+  assert.deepEqual(missingPermissions({ ...reported, missing_permissions: undefined }), ["battery_unrestricted", "exact_alarms"]);
+  assert.deepEqual(missingPermissions(agent({ name: "Old" })), []);
+});
+
+test("Update app: older than the newest version any phone reports", () => {
+  assert.deepEqual(parseVersion("1.3.10"), [1, 3, 10]);
+  assert.equal(parseVersion("1.3-beta"), null);
+  assert.equal(parseVersion(null), null);
+  assert.ok(compareVersions([1, 3, 10], [1, 3, 9]) > 0);
+  assert.equal(compareVersions([1, 3], [1, 3, 0]), 0);
+  const agents = [
+    agent({ name: "A", app_version: "1.3.9" }),
+    agent({ name: "B", app_version: "1.3.10" }),
+    agent({ name: "C", app_version: "dev" }),
+    agent({ name: "D", app_version: null }),
+  ];
+  const newest = newestAppVersion(agents);
+  assert.equal(newest, "1.3.10");
+  assert.deepEqual(agents.map((a) => needsAppUpdate(a, newest)), [true, false, false, false]);
+  assert.equal(newestAppVersion([agent({ name: "X", app_version: null })]), null);
+  assert.equal(needsAppUpdate(agents[0], null), false);
+  // It never changes the status the agent shows.
+  assert.equal(agents[0].status, "online");
 });

@@ -15,6 +15,7 @@ import {
   inTab,
   istDayLabel,
   matchesSearch,
+  newestAppVersion,
   officeHoursLabel,
   parseTab,
   serverNow as toServerNow,
@@ -109,6 +110,7 @@ function Health() {
   const sNow = toServerNow(report, now, fetchedAt);
   const officeNow = report?.office_hours_now ?? true;
   const sorted = report ? sortAgents(report.agents) : [];
+  const newestVersion = newestAppVersion(sorted);
   const tab: Tab = parseTab(searchParams.get("tab"), officeNow) ?? defaultTab(sorted);
   const counts = tabCounts(sorted, officeNow);
   const visible = sorted.filter((a) => inTab(a, tab) && matchesSearch(a, search));
@@ -194,10 +196,11 @@ function Health() {
         onOpen={onOpen}
         loading={loading && !report}
         total={sorted.length}
+        newestVersion={newestVersion}
       />
 
       {report && openAgent && (
-        <AgentPanel agent={openAgent} report={report} slots={slotsFor(openAgent)} now={sNow} onClose={onClose} />
+        <AgentPanel agent={openAgent} report={report} slots={slotsFor(openAgent)} now={sNow} newestVersion={newestVersion} onClose={onClose} />
       )}
     </div>
   );

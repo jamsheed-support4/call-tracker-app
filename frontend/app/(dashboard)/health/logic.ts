@@ -306,6 +306,93 @@ export function setupChecklist(a: AgentHealth): ChecklistItem[] {
   return [notification, recordings, setup, contacts];
 }
 
+// ---------- phone: versions, model, permissions ----------
+
+// Friendly names for the app's permission keys (same as the backend's
+// health_issues.PERMISSION_LABELS); an unknown key is shown as it is.
+export const PERMISSION_LABELS: Record<string, string> = {
+  call_log: "Call log",
+  phone_state: "Phone state",
+  contacts: "Contacts",
+  notifications: "Notifications",
+  notification_listener: "Notification access",
+  audio_files: "Audio files",
+  battery_unrestricted: "Battery: Unrestricted",
+  cube_installed: "Cube ACR installed",
+};
+
+export function permissionLabel(key: string): string {
+  return Object.hasOwn(PERMISSION_LABELS, key) ? PERMISSION_LABELS[key] : key;
+}
+
+export type PermissionItem = { key: string; label: string; granted: boolean };
+
+// The reported permissions, Missing first (otherwise in the app's order);
+// null when the phone never reported any (older app).
+export function permissionItems(a: AgentHealth): PermissionItem[] | null {
+  if (!a.permissions) return null;
+  const items = Object.entries(a.permissions).map(([key, granted]) => ({ key, label: permissionLabel(key), granted }));
+  return [...items.filter((i) => !i.granted), ...items.filter((i) => i.granted)];
+}
+
+export function missingPermissions(a: AgentHealth): string[] {
+  return a.missing_permissions ?? Object.keys(a.permissions ?? {}).filter((k) => a.permissions![k] === false);
+}
+
+function capitalize(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+// "Samsung SM-A156E"; the manufacturer is left out when the model already
+// starts with it ("Google Pixel 8" isn't "Google Google Pixel 8").
+export function phoneName(a: Pick<AgentHealth, "manufacturer" | "model">): string | null {
+  const maker = a.manufacturer?.trim() ? capitalize(a.manufacturer.trim()) : null;
+  const model = a.model?.trim() || null;
+  if (maker && model) return model.toLowerCase().startsWith(maker.toLowerCase()) ? model : `${maker} ${model}`;
+  return model ?? maker;
+}
+
+// "App 1.3.3 · Android 14 · Samsung SM-A156E" (parts not reported are left out); null if none.
+export function deviceLine(a: AgentHealth): string | null {
+  const parts = [
+    a.app_version ? `App ${a.app_version}` : null,
+    a.android_version ? `Android ${a.android_version}` : null,
+    phoneName(a),
+  ].filter((p): p is string => !!p);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+// "1.3.10" -> [1, 3, 10]; anything else (null, "1.3-beta") -> null, like the backend's parse_version.
+export function parseVersion(v: string | null | undefined): number[] | null {
+  const parts = (v ?? "").trim().split(".");
+  return parts.every((p) => /^\d+$/.test(p)) ? parts.map(Number) : null;
+}
+
+export function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+// The newest app version any agent's phone reports; null if none can be compared.
+export function newestAppVersion(agents: AgentHealth[]): string | null {
+  let best: { v: string; parts: number[] } | null = null;
+  for (const a of agents) {
+    const parts = parseVersion(a.app_version);
+    if (parts && (!best || compareVersions(parts, best.parts) > 0)) best = { v: a.app_version!, parts };
+  }
+  return best?.v ?? null;
+}
+
+// "Update app": the phone runs an older version than the newest one reported.
+export function needsAppUpdate(a: AgentHealth, newest: string | null): boolean {
+  const mine = parseVersion(a.app_version);
+  const latest = parseVersion(newest);
+  return !!mine && !!latest && compareVersions(mine, latest) < 0;
+}
+
 // ---------- misc ----------
 
 export function pct(x: number | null | undefined): string {

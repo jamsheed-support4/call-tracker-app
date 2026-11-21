@@ -388,6 +388,16 @@ export type AgentHealth = {
   recording_sources?: RecordingSources | null; // the active phone's last report; null if never
   // Contacts access on the active phone (app v1.3.3+); null/absent = unknown (older app).
   contacts_permission?: boolean | null;
+  // The active phone's device_status (app v1.3.4+); null/absent = never reported.
+  // android_version / model / manufacturer may also come from pairing.
+  app_build?: number | null; // versionCode
+  android_version?: string | null; // "14"
+  sdk_int?: number | null; // 34
+  manufacturer?: string | null; // "samsung"
+  model?: string | null; // "SM-A156E"
+  permissions?: Record<string, boolean> | null; // keys defined by the app; null = not reported (old app)
+  missing_permissions?: string[]; // the keys in permissions that are false
+  device_status_at?: string | null; // when device_status was last reported
 };
 
 // What the agent's active phone tracks and records, as its app last reported.

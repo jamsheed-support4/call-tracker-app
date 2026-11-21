@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, String, DateTime, ForeignKey, Index, text
+from sqlalchemy import Boolean, Column, String, DateTime, ForeignKey, Index, Integer, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
@@ -36,6 +36,17 @@ class Device(Base):
     # Whether the app may read contacts (v1.3.3+ heartbeat). NULL = never
     # reported (older app versions): unknown.
     contacts_permission = Column(Boolean)
+    # The phone's last device_status report in /sync/heartbeat (app v1.3.4+).
+    # app_version, android_version and model above are filled from it too
+    # (android_version / model / brand are also set at pairing). NULL = never
+    # reported (older app versions).
+    app_build = Column(Integer)         # the app's versionCode
+    sdk_int = Column(Integer)           # Build.VERSION.SDK_INT, e.g. 34
+    manufacturer = Column(String)       # Build.MANUFACTURER (brand is Build.BRAND, from pairing)
+    # {"<key>": true/false}; keys are defined by the app (call_log, contacts,
+    # notification_listener, battery_unrestricted, cube_installed, ...).
+    permissions = Column(JSONB)
+    device_status_at = Column(DateTime(timezone=True))  # when device_status was last reported
 
     user = relationship("User", back_populates="devices")
     calls = relationship("Call", back_populates="device")

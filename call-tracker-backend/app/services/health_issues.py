@@ -7,7 +7,7 @@ detail and how to fix it.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Sequence
 
 from app.core import config, office_hours
 
@@ -34,6 +34,32 @@ FIX_NO_WA_RECORDINGS = "Check Cube ACR is installed, recording WhatsApp calls, a
 FIX_SETUP = "Update Dialync to the latest version and open it once so it reports the phone's setup."
 FIX_CONTACTS = "On the phone: Settings → Apps → Dialync → Permissions → Contacts → Allow."
 FIX_OUTDATED = "Install the latest Dialync APK on the phone, then open it once."
+FIX_PERMISSIONS = ("Open Dialync on the phone and run Setup to grant the missing items "
+                   "(or Settings → Apps → Dialync → Permissions).")
+
+# Friendly names for the app's permission keys (same as the dashboard's);
+# an unknown key is shown as it is.
+PERMISSION_LABELS = {
+    "call_log": "Call log",
+    "phone_state": "Phone state",
+    "contacts": "Contacts",
+    "notifications": "Notifications",
+    "notification_listener": "Notification access",
+    "audio_files": "Audio files",
+    "battery_unrestricted": "Battery: Unrestricted",
+    "cube_installed": "Cube ACR installed",
+}
+# Without these, calls aren't synced at all.
+CRITICAL_PERMISSIONS = ("call_log", "phone_state")
+
+
+def permission_label(key: str) -> str:
+    return PERMISSION_LABELS.get(key, key)
+
+
+def missing_permission_keys(permissions: Optional[dict]) -> list[str]:
+    """The keys reported false, in the order the app sent them."""
+    return [k for k, v in (permissions or {}).items() if v is False]
 
 
 @dataclass
@@ -91,6 +117,7 @@ class IssueInput:
     recording_sources: Optional[dict]
     app_version: Optional[str]
     contacts_permission: Optional[bool] = None  # None: not reported (older app)
+    missing_permissions: Sequence[str] = ()  # device_status keys reported false
 
 
 def build_issues(i: IssueInput, now: datetime,
@@ -167,6 +194,19 @@ def build_issues(i: IssueInput, now: datetime,
                             "Contacts access is missing",
                             "Without it, WhatsApp calls with saved contacts are synced without a number.",
                             FIX_CONTACTS))
+
+    # Contacts has its own issue above; notification access too, when it fired.
+    already = {"contacts"} | ({"notification_listener"}
+                              if any(x.code == "notification_access_off" for x in issues) else set())
+    missing = [k for k in i.missing_permissions if k not in already]
+    if missing:
+        critical = any(k in CRITICAL_PERMISSIONS for k in missing)
+        issues.append(Issue(
+            "permissions_missing", HIGH if critical else MEDIUM,
+            f"Missing on the phone: {', '.join(permission_label(k) for k in missing)}",
+            "Calls aren't synced without call log / phone access." if critical
+            else "Reported by Dialync's last heartbeat.",
+            FIX_PERMISSIONS))
 
     latest = config.parse_version(s.latest_app_version)
     current = config.parse_version(i.app_version)

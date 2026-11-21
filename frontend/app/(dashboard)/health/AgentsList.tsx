@@ -2,6 +2,7 @@
 
 import { useRef, type KeyboardEvent } from "react";
 import type { AgentHealth } from "@/lib/api";
+import Badge from "@/app/_components/Badge";
 import Card from "@/app/_components/Card";
 import Icon from "@/app/_components/Icon";
 import Tooltip from "@/app/_components/Tooltip";
@@ -9,7 +10,7 @@ import { TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Table";
 import { LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { formatCount } from "@/app/_components/format";
 import { ago, istFull } from "@/app/_components/live";
-import { offlineTodayText, pct, TAB_LABELS, topIssue, type Slot, type Tab } from "./logic";
+import { deviceLine, missingPermissions, needsAppUpdate, offlineTodayText, pct, TAB_LABELS, topIssue, type Slot, type Tab } from "./logic";
 import { Avatar, Dot, SEVERITY_DOT, StatusPill, STATUS_TEXT, statusDetail, TimelineStrip } from "./parts";
 
 export function rowButtonId(id: string) {
@@ -76,7 +77,22 @@ function HeaderTip({ label, tip }: { label: string; tip: string }) {
   );
 }
 
-function AgentCell({ agent: a, now, selected, onOpen }: { agent: AgentHealth; now: number; selected: boolean; onOpen: () => void }) {
+function AgentCell({
+  agent: a,
+  now,
+  newestVersion,
+  selected,
+  onOpen,
+}: {
+  agent: AgentHealth;
+  now: number;
+  newestVersion: string | null;
+  selected: boolean;
+  onOpen: () => void;
+}) {
+  const device = deviceLine(a);
+  const update = needsAppUpdate(a, newestVersion);
+  const missing = missingPermissions(a).length;
   return (
     <div className="flex min-w-0 items-center gap-[10px]">
       <Avatar agent={a} />
@@ -96,6 +112,25 @@ function AgentCell({ agent: a, now, selected, onOpen }: { agent: AgentHealth; no
         <span className="block truncate text-small text-muted" title={a.last_synced_at ? istFull(a.last_synced_at) : undefined}>
           {a.last_synced_at ? `Last seen ${ago(now - Date.parse(a.last_synced_at))}` : "Never seen"}
         </span>
+        {device && (
+          <span className="block truncate text-small text-muted" title={device}>
+            {device}
+          </span>
+        )}
+        {(update || missing > 0) && (
+          <span className="mt-[2px] flex flex-wrap gap-[4px]">
+            {update && (
+              <Badge tone="warning" className="px-[6px]! py-0! normal-case!">
+                <span title={`Newest app reported: ${newestVersion}`}>Update app</span>
+              </Badge>
+            )}
+            {missing > 0 && (
+              <Badge tone="danger" className="px-[6px]! py-0! normal-case!">
+                {missing === 1 ? "1 permission missing" : `${missing} permissions missing`}
+              </Badge>
+            )}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -156,6 +191,7 @@ export function AgentsList({
   agents,
   slotsFor,
   now,
+  newestVersion,
   tabs,
   counts,
   tab,
@@ -170,6 +206,7 @@ export function AgentsList({
   agents: AgentHealth[]; // filtered + sorted
   slotsFor: (a: AgentHealth) => Slot[];
   now: number;
+  newestVersion: string | null; // newest app version any phone reports ("Update app" below it)
   tabs: Tab[];
   counts: Partial<Record<Tab, number>>;
   tab: Tab;
@@ -255,7 +292,7 @@ export function AgentsList({
                     return (
                       <Tr key={a.user_id} className={`relative hover:bg-canvas! ${selected ? "bg-primary-tint/60" : ""}`}>
                         <Td>
-                          <AgentCell agent={a} now={now} selected={selected} onOpen={() => onOpen(a.user_id)} />
+                          <AgentCell agent={a} now={now} newestVersion={newestVersion} selected={selected} onOpen={() => onOpen(a.user_id)} />
                         </Td>
                         <Td>
                           <div className="flex min-w-0 flex-col items-start gap-[4px]">

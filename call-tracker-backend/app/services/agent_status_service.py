@@ -58,8 +58,9 @@ def agent_status(last_seen: Optional[datetime], now: datetime,
 
 def active_phone_subquery(db: Session):
     """Per user with an active device: last_seen_at (heartbeat, else newest
-    call received from it), recording_sources, app_version and
-    contacts_permission. A replaced
+    call received from it), recording_sources, app_version,
+    contacts_permission and the device_status columns (manufacturer falls
+    back to the brand sent at pairing). A replaced
     phone's heartbeats or calls never make the new one look alive."""
     Device, Call = models.Device, models.Call
     return (
@@ -69,6 +70,13 @@ def active_phone_subquery(db: Session):
             Device.recording_sources.label("recording_sources"),
             Device.app_version.label("app_version"),
             Device.contacts_permission.label("contacts_permission"),
+            Device.app_build.label("app_build"),
+            Device.android_version.label("android_version"),
+            Device.sdk_int.label("sdk_int"),
+            func.coalesce(Device.manufacturer, Device.brand).label("manufacturer"),
+            Device.model.label("model"),
+            Device.permissions.label("permissions"),
+            Device.device_status_at.label("device_status_at"),
         )
         .outerjoin(Call, Call.device_id == Device.id)
         .filter(Device.deactivated_at.is_(None))

@@ -49,7 +49,7 @@ def receive_calls(
 # Heartbeat: the app pings this so "last synced" reflects a live phone even when
 # there are no new calls. Separate from /calls/batch; touches only the caller's active device.
 # The body is optional (old app versions send none); newer apps report
-# recording_sources, app_version and (v1.3.3+) contacts_permission. Accepted 24/7: office hours never block sync.
+# recording_sources, app_version, (v1.3.3+) contacts_permission and (v1.3.4+) device_status. Accepted 24/7: office hours never block sync.
 @router.post("/sync/heartbeat")
 def sync_heartbeat(
     body: Optional[HeartbeatIn] = Body(default=None),
@@ -57,9 +57,10 @@ def sync_heartbeat(
     user: models.User = Depends(get_current_user),
 ):
     sources = body.recording_sources.stored() if body and body.recording_sources else None
+    status = body.device_status.stored() if body and body.device_status else None
     synced_at = device_service.record_heartbeat(
         db, user, recording_sources=sources, app_version=body.app_version if body else None,
-        contacts_permission=body.contacts_permission if body else None)
+        contacts_permission=body.contacts_permission if body else None, device_status=status)
     if synced_at is None:  # no registered device yet — nothing to record
         return {"status": "no_device", "synced_at": None}
     return {"status": "ok", "synced_at": synced_at.astimezone(IST)}

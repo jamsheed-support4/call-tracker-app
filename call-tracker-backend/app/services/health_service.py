@@ -30,7 +30,7 @@ from app import models
 from app.core import clock, config, office_hours
 from app.core.constants import ANSWERED_DIRECTIONS, CHANNEL_PHONE, CHANNEL_WHATSAPP, IST, as_ist
 from app.services import agent_status_service as status_svc
-from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues
+from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues, missing_permission_keys
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
@@ -90,6 +90,16 @@ class AgentHealth:
     recording_sources: Optional[dict] = None
     app_version: Optional[str] = None
     contacts_permission: Optional[bool] = None  # None: never reported (older app)
+    # The active phone's device_status (app v1.3.4+); android_version / model /
+    # manufacturer may also come from pairing. None = never reported.
+    app_build: Optional[int] = None
+    android_version: Optional[str] = None
+    sdk_int: Optional[int] = None
+    manufacturer: Optional[str] = None
+    model: Optional[str] = None
+    permissions: Optional[dict] = None    # {"<key>": bool}, keys as the app sent them
+    missing_permissions: list[str] = field(default_factory=list)  # keys reported false
+    device_status_at: Optional[datetime] = None
     issues: list[Issue] = field(default_factory=list)
 
 
@@ -240,6 +250,13 @@ def agent_health(
             active_phone.c.recording_sources,
             active_phone.c.app_version,
             active_phone.c.contacts_permission,
+            active_phone.c.app_build,
+            active_phone.c.android_version,
+            active_phone.c.sdk_int,
+            active_phone.c.manufacturer,
+            active_phone.c.model,
+            active_phone.c.permissions,
+            active_phone.c.device_status_at,
             active_phone.c.last_seen_at,
             per_user.c.last_call_at,
         )
@@ -259,6 +276,7 @@ def agent_health(
         wa_recordings = min(r.wa_recordings, r.wa_answered)
         st = status_svc.agent_status(r.last_seen_at, now)
         o = offline[r.id]
+        missing_permissions = missing_permission_keys(r.permissions)
         issues = build_issues(IssueInput(
             status=st.status, last_seen_at=r.last_seen_at, agent_created_at=r.created_at,
             offline_count_today=o["offline_count_today"], offline_minutes_today=o["offline_minutes_today"],
@@ -266,7 +284,7 @@ def agent_health(
             missing=r.answered - recordings, phone_calls_any=r.phone_any, too_large=r.too_large,
             whatsapp_calls_any=r.wa_any, whatsapp_uploaded_any=r.wa_uploaded_any,
             recording_sources=r.recording_sources, app_version=r.app_version,
-            contacts_permission=r.contacts_permission,
+            contacts_permission=r.contacts_permission, missing_permissions=missing_permissions,
         ), now)
         agents.append(AgentHealth(
             user_id=r.id,
@@ -293,6 +311,14 @@ def agent_health(
             recording_sources=r.recording_sources,
             app_version=r.app_version,
             contacts_permission=r.contacts_permission,
+            app_build=r.app_build,
+            android_version=r.android_version,
+            sdk_int=r.sdk_int,
+            manufacturer=r.manufacturer,
+            model=r.model,
+            permissions=r.permissions,
+            missing_permissions=missing_permissions,
+            device_status_at=_ist(r.device_status_at),
             issues=issues,
         ))
     today = office_hours.local_date(now)

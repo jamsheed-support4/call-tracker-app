@@ -56,6 +56,17 @@ class AgentHealth(BaseModel):
     # Contacts access, last heartbeat report (app v1.3.3+); null = unknown (older app).
     # Informational: never affects status.
     contacts_permission: Optional[bool] = None
+    # The active phone's device_status (app v1.3.4+); null = never reported.
+    # android_version / model / manufacturer may also come from pairing.
+    # Informational: never affects status.
+    app_build: Optional[int] = None  # versionCode
+    android_version: Optional[str] = None  # "14"
+    sdk_int: Optional[int] = None  # 34
+    manufacturer: Optional[str] = None  # "samsung"
+    model: Optional[str] = None  # "SM-A156E"
+    permissions: Optional[dict[str, bool]] = None  # {"<key>": granted}; keys defined by the app
+    missing_permissions: list[str] = []  # the keys in permissions that are false
+    device_status_at: Optional[datetime] = None  # when device_status was last reported (IST)
     issues: list[HealthIssue]  # worst first
 
 
