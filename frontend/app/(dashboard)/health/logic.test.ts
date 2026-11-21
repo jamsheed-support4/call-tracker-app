@@ -20,7 +20,6 @@ import {
   parseTab,
   parseVersion,
   permissionItems,
-  permissionLabel,
   phoneName,
   rightNow,
   setupChecklist,
@@ -235,7 +234,12 @@ const reported = agent({
   sdk_int: 34,
   manufacturer: "samsung",
   model: "SM-A156E",
-  permissions: { call_log: true, battery_unrestricted: false, cube_installed: true, exact_alarms: false },
+  permissions: [
+    { key: "call_log", granted: true, label: "Call log" },
+    { key: "battery_unrestricted", granted: false, label: "Battery: Unrestricted" },
+    { key: "cube_installed", granted: true, label: "Cube ACR installed" },
+    { key: "exact_alarms", granted: false, label: "exact_alarms" }, // the backend labels unknown keys with the key
+  ],
   missing_permissions: ["battery_unrestricted", "exact_alarms"],
 });
 
@@ -248,14 +252,7 @@ test("device line: App · Android · manufacturer + model, parts left out when u
   assert.equal(phoneName({ manufacturer: "  ", model: "CPH2491" }), "CPH2491");
 });
 
-test("permissions: friendly labels, unknown keys as-is, Missing first", () => {
-  assert.equal(permissionLabel("call_log"), "Call log");
-  assert.equal(permissionLabel("notification_listener"), "Notification access");
-  assert.equal(permissionLabel("battery_unrestricted"), "Battery: Unrestricted");
-  assert.equal(permissionLabel("cube_installed"), "Cube ACR installed");
-  assert.equal(permissionLabel("exact_alarms"), "exact_alarms");
-  assert.equal(permissionLabel("toString"), "toString"); // not a prototype lookup
-  assert.deepEqual(
+test("permissions: the backend's labels (else the key), Missing first", () => {  assert.deepEqual(
     permissionItems(reported)!.map((p) => [p.label, p.granted]),
     [
       ["Battery: Unrestricted", false],
@@ -265,6 +262,9 @@ test("permissions: friendly labels, unknown keys as-is, Missing first", () => {
     ],
   );
   assert.equal(permissionItems(agent({ name: "Old" })), null); // Unknown (old app)
+  // No label (or a blank one) from the backend: the key is shown.
+  const unlabelled = agent({ name: "U", permissions: [{ key: "call_log", granted: false }, { key: "x_new", granted: true, label: " " }] });
+  assert.deepEqual(permissionItems(unlabelled)!.map((p) => p.label), ["call_log", "x_new"]);
   assert.deepEqual(missingPermissions(reported), ["battery_unrestricted", "exact_alarms"]);
   // An older backend without missing_permissions: derived from permissions.
   assert.deepEqual(missingPermissions({ ...reported, missing_permissions: undefined }), ["battery_unrestricted", "exact_alarms"]);

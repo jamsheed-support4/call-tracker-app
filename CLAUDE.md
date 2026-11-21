@@ -173,7 +173,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   device, missing = keep / NULL = unknown, invalid = ignored). `/admin/health`
   returns it per agent with a `contacts_permission_missing` issue when false;
   it never affects Online/Offline.
-  Heartbeat also accepts `device_status` (app v1.3.4+): `app_version`,
+  Heartbeat also accepts `device_status` (app v1.3.3+): `app_version`,
   `app_build`, `android_version`, `sdk_int`, `manufacturer`, `model`,
   `permissions` (`{"<key>": bool}`, keys defined by the app; unknown keys
   stored as sent). Each field is parsed on its own (invalid = logged and
@@ -183,12 +183,15 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   `device_status_at`); its `app_version` wins over the top-level one, a
   reported `permissions` replaces the stored set, and `permissions.contacts`
   fills `contacts_permission`. `/admin/health` returns these per agent
-  (`manufacturer` falls back to the pairing `brand`) plus `missing_permissions`
+  (`manufacturer` falls back to the pairing `brand`; `permissions` as a list
+  of `{key, granted, label}`: known keys in label-map order, then unknown A–Z,
+  since JSONB doesn't keep the app's order) plus `missing_permissions`
   (keys that are false) and a `permissions_missing` issue (high for
-  `call_log` / `phone_state`, else medium; contacts, and notification access
-  when `notification_access_off` fired, aren't repeated). Permission labels:
-  `health_issues.PERMISSION_LABELS` and the dashboard's `logic.ts` (keep in
-  sync). The dashboard shows "App · Android · phone", the permissions
+  `call_log` / `phone_state`, else medium; `cube_installed` false counts too,
+  as Cube ACR is installed on almost every phone; contacts, and notification
+  access when `notification_access_off` fired, aren't repeated). Permission
+  labels live only in `health_issues.PERMISSION_LABELS` (unknown key = the
+  key); the dashboard uses the API's label, falling back to the key. The dashboard shows "App · Android · phone", the permissions
   (Granted / Missing / "Unknown (old app)") and "Update app" when the phone
   runs a version older than the newest any agent's phone reports. Never
   affects Online/Offline.
@@ -245,7 +248,7 @@ that way.
 - WhatsApp health flags: the 7-day "no WhatsApp call / no WhatsApp recording"
   checks are now backend issues on `/admin/health` (no per-phone queries);
   `last_whatsapp_call_at` itself is still not returned.
-- Android app: send `device_status` in `/sync/heartbeat` (v1.3.4) so the
+- Android app: send `device_status` in `/sync/heartbeat` (v1.3.3) so the
   dashboard shows versions, model and permissions.
 - Android app: send `app_version` (versionName) in `/sync/heartbeat` so the
   `app_outdated` issue works, and set `LATEST_APP_VERSION` on Render. The

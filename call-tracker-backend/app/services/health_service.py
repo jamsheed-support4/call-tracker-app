@@ -30,7 +30,7 @@ from app import models
 from app.core import clock, config, office_hours
 from app.core.constants import ANSWERED_DIRECTIONS, CHANNEL_PHONE, CHANNEL_WHATSAPP, IST, as_ist
 from app.services import agent_status_service as status_svc
-from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues, missing_permission_keys
+from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues, missing_permission_keys, permission_list
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
@@ -90,14 +90,14 @@ class AgentHealth:
     recording_sources: Optional[dict] = None
     app_version: Optional[str] = None
     contacts_permission: Optional[bool] = None  # None: never reported (older app)
-    # The active phone's device_status (app v1.3.4+); android_version / model /
+    # The active phone's device_status (app v1.3.3+); android_version / model /
     # manufacturer may also come from pairing. None = never reported.
     app_build: Optional[int] = None
     android_version: Optional[str] = None
     sdk_int: Optional[int] = None
     manufacturer: Optional[str] = None
     model: Optional[str] = None
-    permissions: Optional[dict] = None    # {"<key>": bool}, keys as the app sent them
+    permissions: Optional[list[dict]] = None  # [{key, granted, label}], known keys first, then A-Z
     missing_permissions: list[str] = field(default_factory=list)  # keys reported false
     device_status_at: Optional[datetime] = None
     issues: list[Issue] = field(default_factory=list)
@@ -316,7 +316,7 @@ def agent_health(
             sdk_int=r.sdk_int,
             manufacturer=r.manufacturer,
             model=r.model,
-            permissions=r.permissions,
+            permissions=permission_list(r.permissions),
             missing_permissions=missing_permissions,
             device_status_at=_ist(r.device_status_at),
             issues=issues,

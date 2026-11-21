@@ -1,4 +1,4 @@
-"""Device status from /sync/heartbeat (app v1.3.4+).
+"""Device status from /sync/heartbeat (app v1.3.3+).
 
 New nullable columns on devices: app_build, sdk_int, manufacturer,
 permissions (JSONB {"<key>": bool}) and device_status_at. app_version,

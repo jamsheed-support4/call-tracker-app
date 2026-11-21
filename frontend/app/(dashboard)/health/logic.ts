@@ -308,35 +308,19 @@ export function setupChecklist(a: AgentHealth): ChecklistItem[] {
 
 // ---------- phone: versions, model, permissions ----------
 
-// Friendly names for the app's permission keys (same as the backend's
-// health_issues.PERMISSION_LABELS); an unknown key is shown as it is.
-export const PERMISSION_LABELS: Record<string, string> = {
-  call_log: "Call log",
-  phone_state: "Phone state",
-  contacts: "Contacts",
-  notifications: "Notifications",
-  notification_listener: "Notification access",
-  audio_files: "Audio files",
-  battery_unrestricted: "Battery: Unrestricted",
-  cube_installed: "Cube ACR installed",
-};
-
-export function permissionLabel(key: string): string {
-  return Object.hasOwn(PERMISSION_LABELS, key) ? PERMISSION_LABELS[key] : key;
-}
-
 export type PermissionItem = { key: string; label: string; granted: boolean };
 
-// The reported permissions, Missing first (otherwise in the app's order);
-// null when the phone never reported any (older app).
+// The reported permissions, Missing first (otherwise in the backend's order),
+// labelled by the backend (falling back to the key); null when the phone
+// never reported any (older app).
 export function permissionItems(a: AgentHealth): PermissionItem[] | null {
   if (!a.permissions) return null;
-  const items = Object.entries(a.permissions).map(([key, granted]) => ({ key, label: permissionLabel(key), granted }));
+  const items = a.permissions.map((p) => ({ key: p.key, label: p.label?.trim() || p.key, granted: p.granted }));
   return [...items.filter((i) => !i.granted), ...items.filter((i) => i.granted)];
 }
 
 export function missingPermissions(a: AgentHealth): string[] {
-  return a.missing_permissions ?? Object.keys(a.permissions ?? {}).filter((k) => a.permissions![k] === false);
+  return a.missing_permissions ?? (a.permissions ?? []).filter((p) => !p.granted).map((p) => p.key);
 }
 
 function capitalize(s: string): string {

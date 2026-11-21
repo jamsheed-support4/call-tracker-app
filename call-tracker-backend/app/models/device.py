@@ -36,7 +36,7 @@ class Device(Base):
     # Whether the app may read contacts (v1.3.3+ heartbeat). NULL = never
     # reported (older app versions): unknown.
     contacts_permission = Column(Boolean)
-    # The phone's last device_status report in /sync/heartbeat (app v1.3.4+).
+    # The phone's last device_status report in /sync/heartbeat (app v1.3.3+).
     # app_version, android_version and model above are filled from it too
     # (android_version / model / brand are also set at pairing). NULL = never
     # reported (older app versions).

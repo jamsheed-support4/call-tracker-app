@@ -196,10 +196,10 @@
           "permissions": {
             "anyOf": [
               {
-                "additionalProperties": {
-                  "type": "boolean"
+                "items": {
+                  "$ref": "#/components/schemas/PermissionStatus"
                 },
-                "type": "object"
+                "type": "array"
               },
               {
                 "type": "null"
@@ -1122,7 +1122,7 @@
         "type": "object"
       },
       "DeviceStatus": {
-        "description": "What the phone reports about itself (app v1.3.4+). Every field is\noptional and parsed on its own: an invalid one is logged and ignored (the\nstored value is kept), never a 422.",
+        "description": "What the phone reports about itself (app v1.3.3+). Every field is\noptional and parsed on its own: an invalid one is logged and ignored (the\nstored value is kept), never a 422.",
         "properties": {
           "android_version": {
             "anyOf": [
@@ -1712,6 +1712,29 @@
           "client_key"
         ],
         "title": "PendingRecordingOut",
+        "type": "object"
+      },
+      "PermissionStatus": {
+        "properties": {
+          "granted": {
+            "title": "Granted",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "granted",
+          "label"
+        ],
+        "title": "PermissionStatus",
         "type": "object"
       },
       "RecordingSources": {

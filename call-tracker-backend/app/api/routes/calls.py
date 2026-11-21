@@ -49,7 +49,7 @@ def receive_calls(
 # Heartbeat: the app pings this so "last synced" reflects a live phone even when
 # there are no new calls. Separate from /calls/batch; touches only the caller's active device.
 # The body is optional (old app versions send none); newer apps report
-# recording_sources, app_version, (v1.3.3+) contacts_permission and (v1.3.4+) device_status. Accepted 24/7: office hours never block sync.
+# recording_sources, app_version, (v1.3.3+) contacts_permission and device_status. Accepted 24/7: office hours never block sync.
 @router.post("/sync/heartbeat")
 def sync_heartbeat(
     body: Optional[HeartbeatIn] = Body(default=None),

@@ -37,8 +37,8 @@ FIX_OUTDATED = "Install the latest Dialync APK on the phone, then open it once."
 FIX_PERMISSIONS = ("Open Dialync on the phone and run Setup to grant the missing items "
                    "(or Settings → Apps → Dialync → Permissions).")
 
-# Friendly names for the app's permission keys (same as the dashboard's);
-# an unknown key is shown as it is.
+# Friendly names for the app's permission keys: the one place they live
+# (/admin/health sends them with each permission). An unknown key is shown as it is.
 PERMISSION_LABELS = {
     "call_log": "Call log",
     "phone_state": "Phone state",
@@ -57,9 +57,24 @@ def permission_label(key: str) -> str:
     return PERMISSION_LABELS.get(key, key)
 
 
+def _ordered_keys(permissions: dict) -> list[str]:
+    """Known keys in PERMISSION_LABELS order, then unknown ones A-Z. (JSONB
+    doesn't keep the order the app sent, so the order is fixed here.)"""
+    known = [k for k in PERMISSION_LABELS if k in permissions]
+    return known + sorted(k for k in permissions if k not in PERMISSION_LABELS)
+
+
+def permission_list(permissions: Optional[dict]) -> Optional[list[dict]]:
+    """devices.permissions as /admin/health returns it: [{key, granted,
+    label}] in _ordered_keys order; None = never reported."""
+    if permissions is None:
+        return None
+    return [{"key": k, "granted": permissions[k], "label": permission_label(k)} for k in _ordered_keys(permissions)]
+
+
 def missing_permission_keys(permissions: Optional[dict]) -> list[str]:
-    """The keys reported false, in the order the app sent them."""
-    return [k for k, v in (permissions or {}).items() if v is False]
+    """The keys reported false, in _ordered_keys order."""
+    return [k for k in _ordered_keys(permissions or {}) if permissions[k] is False]
 
 
 @dataclass

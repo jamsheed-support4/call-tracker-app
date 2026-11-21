@@ -1,4 +1,4 @@
-"""device_status: app v1.3.4+ reports in /sync/heartbeat its version / build,
+"""device_status: app v1.3.3+ reports in /sync/heartbeat its version / build,
 the Android version, manufacturer, model and a set of permissions. It is
 stored on the active device and shown per agent on /admin/health (with
 missing_permissions and a permissions_missing issue). Older apps don't send
@@ -153,7 +153,10 @@ def test_health_returns_device_status_and_missing_permissions(api, admin, new_ag
     n = h["New"]
     assert (n["app_version"], n["app_build"], n["android_version"], n["sdk_int"], n["manufacturer"], n["model"]) == \
         ("1.3.4", 8, "14", 34, "samsung", "SM-A156E")
-    assert n["permissions"] == STATUS["permissions"]
+    assert n["permissions"][:2] == [{"key": "call_log", "granted": True, "label": "Call log"},
+                                    {"key": "phone_state", "granted": True, "label": "Phone state"}]
+    assert [p["key"] for p in n["permissions"]] == list(STATUS["permissions"])  # known keys: label-map order
+    assert {p["key"]: p["label"] for p in n["permissions"]}["battery_unrestricted"] == "Battery: Unrestricted"
     assert n["missing_permissions"] == ["battery_unrestricted"]
     assert n["device_status_at"].endswith("+05:30")
     perm_issue = [i for i in n["issues"] if i["code"] == "permissions_missing"]
@@ -162,6 +165,20 @@ def test_health_returns_device_status_and_missing_permissions(api, admin, new_ag
     o = h["Old"]
     assert (o["permissions"], o["missing_permissions"], o["device_status_at"], o["app_build"]) == (None, [], None, None)
     assert "permissions_missing" not in [i["code"] for i in o["issues"]]
+
+
+def test_health_labels_unknown_permission_keys_with_the_key(api, admin, agent):
+    heartbeat(api, agent, device_status={"permissions": {
+        "zz_new": True, "exact_alarms": False, "cube_installed": False, "call_log": True}})
+    [h] = health(api, admin).values()
+    # Known keys first (label-map order), then unknown ones A-Z, whatever order JSONB keeps.
+    assert h["permissions"] == [{"key": "call_log", "granted": True, "label": "Call log"},
+                                {"key": "cube_installed", "granted": False, "label": "Cube ACR installed"},
+                                {"key": "exact_alarms", "granted": False, "label": "exact_alarms"},
+                                {"key": "zz_new", "granted": True, "label": "zz_new"}]
+    assert h["missing_permissions"] == ["cube_installed", "exact_alarms"]
+    [i] = [i for i in h["issues"] if i["code"] == "permissions_missing"]
+    assert i["title"] == "Missing on the phone: Cube ACR installed, exact_alarms"
 
 
 def test_health_falls_back_to_the_pairing_brand(api, admin, agent):

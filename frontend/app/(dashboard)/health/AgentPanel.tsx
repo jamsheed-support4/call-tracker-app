@@ -77,7 +77,7 @@ function PhoneSection({ agent: a, newestVersion, now }: { agent: AgentHealth; ne
             Unknown (old app)
           </span>
           <span className="text-small text-muted">
-            {a.status === "never_synced" ? "The phone hasn't synced yet." : "Dialync 1.3.4 and later report them."}
+            {a.status === "never_synced" ? "The phone hasn't synced yet." : "Dialync 1.3.3 and later report them."}
           </span>
         </p>
       ) : items.length === 0 ? (

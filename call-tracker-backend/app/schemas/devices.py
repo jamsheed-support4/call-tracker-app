@@ -120,7 +120,7 @@ def _lenient_permissions(value: Any) -> Optional[dict[str, bool]]:
 
 
 class DeviceStatus(BaseModel):
-    """What the phone reports about itself (app v1.3.4+). Every field is
+    """What the phone reports about itself (app v1.3.3+). Every field is
     optional and parsed on its own: an invalid one is logged and ignored (the
     stored value is kept), never a 422."""
     app_version: Optional[str] = None      # versionName, e.g. "1.3.3"
@@ -161,7 +161,7 @@ class HeartbeatIn(BaseModel):
     # The app may read contacts (v1.3.3+); missing = not reported (unknown).
     contacts_permission: Optional[bool] = None
     # App version / build, Android version, manufacturer, model and
-    # permissions (v1.3.4+); missing = not reported (stored values kept).
+    # permissions (v1.3.3+); missing = not reported (stored values kept).
     device_status: Optional[DeviceStatus] = None
 
     _sources_lenient = field_validator("recording_sources", mode="wrap")(_lenient_sources)
