@@ -23,3 +23,6 @@ recordings/
 
 # Schema-only dump of production (reference only)
 prod_schema.sql
+
+# Privacy cleanup deletion logs (agent names, numbers)
+logs/

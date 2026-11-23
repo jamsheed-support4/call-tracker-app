@@ -23,7 +23,7 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 
 ## Tech stack
 
-- Backend: FastAPI, SQLAlchemy, PostgreSQL (Render managed), `boto3` for
+- Backend: FastAPI, SQLAlchemy, PostgreSQL on **Neon** (the `DATABASE_URL` Render uses), `boto3` for
   S3-compatible storage, `passlib[bcrypt]` + `python-jose` for auth.
 - Storage: recordings live in **Supabase Storage** via its S3-compatible API
   (not on the server disk — the server disk is ephemeral). Config comes from
