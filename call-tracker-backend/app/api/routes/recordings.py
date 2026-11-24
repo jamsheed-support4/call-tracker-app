@@ -34,6 +34,10 @@ def upload_recording(
     (WhatsApp calls; client_key wins if both are sent). The call may have been
     synced any time before: a WhatsApp call synced from its notification gets
     its Cube recording later this way."""
+    # WhatsApp audio is trimmed to the call (0 s .. duration + 30 s) before it is
+    # stored; an unanswered call's file is ignored and a Cube-only call's is
+    # withheld (see recording_service). Kept out of the docstring above, which
+    # is the public OpenAPI description.
     if client_key and client_key.strip():
         client_call_id = whatsapp_client_call_id(client_key.strip())
     if not client_call_id:
@@ -51,7 +55,10 @@ def upload_recording(
     except ServiceError as e:
         raise HTTPException(status_code=_STATUS[type(e)], detail=e.message) from e
     device_service.mark_seen(db, user)  # an upload counts as "last seen", like a heartbeat
-    return {"status": "uploaded", "size_bytes": result.size_bytes}
+    # WhatsApp files that are never stored still get a 200 (the phone must
+    # stop retrying): status "withheld" (Cube-only call, no confirmed call) or
+    # "not_needed" (unanswered call), size_bytes 0.
+    return {"status": result.status, "size_bytes": result.size_bytes}
 
 
 # Retry list for the app: calls on this user's active device that should have

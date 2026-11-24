@@ -34,6 +34,8 @@ FIX_NO_WA_RECORDINGS = "Check Cube ACR is installed, recording WhatsApp calls, a
 FIX_SETUP = "Update Dialync to the latest version and open it once so it reports the phone's setup."
 FIX_CONTACTS = "On the phone: Settings → Apps → Dialync → Permissions → Contacts → Allow."
 FIX_OUTDATED = "Install the latest Dialync APK on the phone, then open it once."
+FIX_CUBE_KEPT_RECORDING = ("In Cube ACR on the phone, check WhatsApp call recording stops when the call "
+                           "ends (update Cube ACR if it doesn't). The extra audio was not stored.")
 FIX_PERMISSIONS = ("Open Dialync on the phone and run Setup to grant the missing items "
                    "(or Settings → Apps → Dialync → Permissions).")
 
@@ -52,6 +54,11 @@ PERMISSION_LABELS = {
     "notifications": "Notifications",
     "audio_files": "Audio files",
 }
+# "Cube kept recording after call": a WhatsApp upload trimmed by more than this
+# (or withheld), on the active phone in the last CUBE_OVERRUN_DAYS days.
+CUBE_OVERRUN_TRIM_SEC = 5 * 60
+CUBE_OVERRUN_DAYS = 7
+
 # Without these, calls (call log) or recordings (all files access) don't sync.
 CRITICAL_PERMISSIONS = ("call_log", "all_files_access")
 
@@ -140,6 +147,10 @@ class IssueInput:
     app_version: Optional[str]
     contacts_permission: Optional[bool] = None  # None: not reported (older app)
     missing_permissions: Sequence[str] = ()  # device_status keys reported false
+    # WhatsApp uploads on the active phone in the last CUBE_OVERRUN_DAYS days:
+    # trimmed by more than CUBE_OVERRUN_TRIM_SEC, and withheld (Cube-only call).
+    cube_trimmed_long: int = 0
+    cube_withheld: int = 0
 
 
 def build_issues(i: IssueInput, now: datetime,
@@ -229,6 +240,18 @@ def build_issues(i: IssueInput, now: datetime,
             "Calls or recordings don't sync without call log / all files access." if critical
             else "Reported by Dialync's last heartbeat.",
             FIX_PERMISSIONS))
+
+    if i.cube_trimmed_long or i.cube_withheld:
+        parts = []
+        if i.cube_trimmed_long:
+            parts.append(f"{_plural(i.cube_trimmed_long, 'recording')} trimmed by over "
+                         f"{CUBE_OVERRUN_TRIM_SEC // 60} min")
+        if i.cube_withheld:
+            parts.append(f"{_plural(i.cube_withheld, 'recording')} withheld (call not confirmed)")
+        issues.append(Issue(
+            "cube_kept_recording", MEDIUM, "Cube kept recording after call",
+            f"Last {_plural(CUBE_OVERRUN_DAYS, 'day')} on this phone: {', '.join(parts)}.",
+            FIX_CUBE_KEPT_RECORDING))
 
     latest = config.parse_version(s.latest_app_version)
     current = config.parse_version(i.app_version)

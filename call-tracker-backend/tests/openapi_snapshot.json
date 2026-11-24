@@ -877,6 +877,17 @@
             ],
             "title": "Phone Number"
           },
+          "recording_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Reason"
+          },
           "recording_state": {
             "anyOf": [
               {

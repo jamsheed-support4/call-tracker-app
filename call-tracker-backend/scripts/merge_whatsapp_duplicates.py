@@ -117,6 +117,7 @@ def run(apply: bool, agent_email=None, out=print) -> Counter:
                     pairs, stale = whatsapp_merge.reconcile_device(db, device_id, apply=True)
                     db.commit()
                     whatsapp_merge.delete_stored(stale)
+                    whatsapp_merge.trim_merged(db, pairs)  # moved audio: cut to the kept call
                 totals.update(p.action for p in pairs)
     except BaseException:
         db.rollback()

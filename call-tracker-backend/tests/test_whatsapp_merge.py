@@ -42,6 +42,14 @@ def batch(api, agent, calls):
     return res.json()
 
 
+@pytest.fixture(autouse=True)
+def _cube_audio_stored(fake_trim, monkeypatch):
+    """These tests are about merging Cube files that have audio (rows from
+    before the privacy fix, or STORE_UNCONFIRMED_WHATSAPP_AUDIO on), with
+    placeholder bytes: no real trimming (test_whatsapp_privacy.py)."""
+    monkeypatch.setattr(config.upload_settings, "store_unconfirmed_whatsapp_audio", True)
+
+
 def upload(api, agent, key, data=b"cube-audio", device_id=None):
     return api.post("/recordings/upload", headers=agent.headers,
                     data={"device_id": device_id or agent.device_id, "client_key": key},

@@ -60,7 +60,6 @@ import argparse
 import logging
 import os
 import re
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -92,7 +91,7 @@ from sqlalchemy.engine import make_url  # noqa: E402
 from app import models  # noqa: E402
 from app.core.constants import CHANNEL_WHATSAPP, IST  # noqa: E402
 from app.core.contact_names import same_contact_name  # noqa: E402
-from app.services import audio_convert, whatsapp_merge  # noqa: E402
+from app.services import audio_convert, audio_trim, whatsapp_merge  # noqa: E402
 from app.db.session import SessionLocal, engine  # noqa: E402
 from app.storage.s3 import S3Storage  # noqa: E402
 
@@ -106,8 +105,8 @@ LONG_AUDIO_SEC = 30 * 60
 PROBE_WORKERS = 8
 
 # --trim: keep this much after the call's duration (the Cube file starts <= 15 s
-# before the call).
-TRIM_MARGIN_SEC = 30
+# before the call). The same rule uploads and merges apply (app/services/audio_trim.py).
+TRIM_MARGIN_SEC = audio_trim.KEEP_AFTER_CALL_SEC
 URL_EXPIRES_SEC = 600
 
 ORPHAN_MIN_AGE = timedelta(hours=1)
@@ -187,23 +186,9 @@ def delete_object(st: S3Storage, key: str, why: str) -> None:
     dlog.info("DELETED object %s (%s)", key, why)
 
 
-_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)")
-
-
 def probe_seconds(st: S3Storage, key: str):
     """The audio length from the file's header, or None if it can't be read."""
-    import imageio_ffmpeg
-    url = st.presigned_url(key, 600)
-    try:
-        r = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", url],
-                           capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        return None
-    m = _DURATION_RE.search(r.stderr)
-    if not m:
-        return None
-    h, mi, s = m.groups()
-    return int(h) * 3600 + int(mi) * 60 + float(s)
+    return audio_trim.probe_seconds(st.presigned_url(key, 600))
 
 
 # ---------- formatting ----------
@@ -475,20 +460,6 @@ def mode_orphans(db, st, apply: bool) -> None:
 
 # ---------- --trim ----------
 
-def _ffmpeg(*args, timeout=900):
-    import imageio_ffmpeg
-    return subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin", *args],
-                          capture_output=True, text=True, timeout=timeout)
-
-
-def local_seconds(path: str):
-    m = _DURATION_RE.search(_ffmpeg("-i", path, timeout=120).stderr)
-    if not m:
-        return None
-    h, mi, s = m.groups()
-    return int(h) * 3600 + int(mi) * 60 + float(s)
-
-
 def mode_trim(db, st, apply: bool, call_id) -> None:
     """Cut (b)/(c) recordings to duration_sec + TRIM_MARGIN_SEC, stored as M4A."""
     names = agent_names(db)
@@ -558,13 +529,10 @@ def _trim_one(db, st, c, r, old_len, keep, old_size, agent) -> None:
             st.client().download_file(st.bucket, old_key, src)
         except (ClientError, BotoCoreError) as e:
             raise StorageError(f"downloading {old_key}: {e}") from e
-        res = _ffmpeg("-loglevel", "error", "-y", "-i", src, "-t", str(keep),
-                      "-vn", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart", out)
-        if res.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
-            raise StorageError(f"ffmpeg failed trimming {old_key}: {res.stderr.strip()[-500:]}")
-        new_len = local_seconds(out)
-        if new_len is None or abs(new_len - keep) > 2:
-            raise StorageError(f"trimmed {old_key} is {mmss(new_len)}, expected {mmss(keep)}; not uploaded")
+        try:
+            new_len = audio_trim.trim_file(src, keep, out, old_len)
+        except audio_trim.TrimFailed as e:
+            raise StorageError(f"trimming {old_key}: {e}; not uploaded") from e
         new_size = os.path.getsize(out)
 
         # Upload, then confirm the stored object is the new file before anything points at it.
@@ -583,6 +551,8 @@ def _trim_one(db, st, c, r, old_len, keep, old_size, agent) -> None:
         r.storage_key = new_key
         r.size_bytes = new_size
         r.mime_type = audio_convert.TARGET_CONTENT_TYPE
+        r.source_duration_sec = round(old_len)
+        r.stored_duration_sec = round(new_len)
         db.commit()
         if old_key != new_key:
             delete_object(st, old_key, f"--trim call {c.id}: replaced by {new_key}")

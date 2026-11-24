@@ -50,8 +50,19 @@ same contact, never this call. Then:
 
 Every deletion is a real DELETE, so list, stats, CSV export, health and
 /integrations/calls never see the merged-away row.
+
+Privacy: a Cube file can run on long after the call (room audio). A stored
+Cube recording that moves to the kept call in a MERGE is trimmed to the kept
+call (0 s .. duration_sec + 30 s, audio_trim) right after the commit
+(trim_merged), unless its stored length is known to be within that already;
+if trimming fails the audio is deleted and the kept call asks the phone for
+it again (pending), so the untrimmed file never stays. A Cube-only call whose
+audio was withheld (recording_status 'withheld', recording_service) carries
+nothing: the kept call stays pending, and the phone's upload under the Cube
+key is trimmed to the kept call.
 """
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
@@ -64,6 +75,7 @@ from app.core.constants import (
     CHANNEL_WHATSAPP, is_cube_only_sql, is_no_recording_direction,
 )
 from app.core.contact_names import contact_name_key
+from app.services import audio_trim
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +123,8 @@ class Pair:
     cube: models.Call
     notification: Optional[models.Call]  # None: a short Cube file matching no call (DROP)
     reason: str = REASON_MERGE
+    # MERGE: the moved recording must be trimmed to the kept call after the commit (trim_merged).
+    trim: bool = False
 
     def describe(self) -> str:
         """One line for logs and the cleanup script."""
@@ -251,8 +265,8 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
     stale_keys = []
     for p in pairs:
         if p.action == MERGE:
-            _merge(db, p.cube, p.notification)
-            log.info("WhatsApp merge: %s", p.describe())
+            p.trim = _merge(db, p.cube, p.notification)
+            log.info("WhatsApp merge: %s%s", p.describe(), " (recording to be trimmed)" if p.trim else "")
         elif p.reason == REASON_SHORT_UNMATCHED:
             stale_keys += _drop(db, p.cube)
             log.warning(
@@ -290,11 +304,14 @@ def apply_pairs(db: Session, pairs: list[Pair]) -> list[str]:
     return stale_keys
 
 
-def _merge(db: Session, cube: models.Call, kept: models.Call) -> None:
+def _merge(db: Session, cube: models.Call, kept: models.Call) -> bool:
+    """Returns whether the moved recording must be trimmed to the kept call."""
     rec = db.query(models.Recording).filter(models.Recording.call_id == cube.id).first()
+    trim = False
     if rec is not None:
         rec.call_id = kept.id
         kept.recording_status = "uploaded"
+        trim = not _within_call(rec, kept)
     elif cube.recording_status in _CARRIED_STATUSES:
         kept.recording_status = cube.recording_status
     if not kept.phone_number and cube.phone_number:
@@ -313,6 +330,109 @@ def _merge(db: Session, cube: models.Call, kept: models.Call) -> None:
     ))
     db.flush()  # the recording points at the kept call before the Cube row goes
     db.delete(cube)
+    return trim
+
+
+def _within_call(rec: models.Recording, call: models.Call) -> bool:
+    """The stored recording is known to be no longer than what is kept of the call."""
+    return (rec.stored_duration_sec is not None and rec.stored_duration_sec
+            <= audio_trim.keep_seconds(call.duration_sec) + audio_trim.LENGTH_TOLERANCE_SEC)
+
+
+def trim_merged(db: Session, pairs: list[Pair]) -> None:
+    """After the commit of apply_pairs: trim each merged recording that needs
+    it (Pair.trim) to its kept call. Never raises (see trim_stored_recording)."""
+    for p in pairs:
+        if p.action == MERGE and p.trim:
+            trim_stored_recording(db, p.notification.id)
+
+
+def trim_stored_recording(db: Session, call_id: str) -> None:
+    """Trim a WhatsApp call's stored recording to 0 s .. duration_sec + 30 s,
+    stored as <call id>.m4a; the old object is deleted once the row points at
+    the new one. A recording already within that is only measured. Commits.
+
+    If anything fails, the recording is not left untrimmed: its row is
+    deleted, the call goes back to 'pending' (the phone is asked for it again,
+    and that upload is trimmed) and the stored object is deleted (a failed
+    delete leaves an orphan no row points at). Logged, never raised."""
+    import shutil
+    import tempfile
+
+    from app import storage
+    from app.services import audio_convert
+
+    call = db.get(models.Call, call_id)
+    rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
+    if call is None or rec is None or not rec.storage_key:
+        return
+    store = storage.get_storage()
+    keep = audio_trim.keep_seconds(call.duration_sec)
+    old_key, new_key = rec.storage_key, None
+    work = tempfile.mkdtemp(prefix="rec-merge-trim-")
+    try:
+        src = os.path.join(work, "in" + audio_convert.extension_of(old_key))
+        try:
+            stored = store.open(old_key)
+        except storage.FileNotFound:
+            # Nothing stored, so nothing to trim; the row stays (playback says "File missing").
+            log.warning("WhatsApp merged recording for call %s not trimmed: %s is not in storage",
+                        call_id, old_key)
+            return
+        try:
+            with open(src, "wb") as fh:
+                shutil.copyfileobj(stored.body, fh, audio_trim.COPY_CHUNK_BYTES)
+        finally:
+            stored.body.close()
+        source_sec = audio_trim.probe_seconds(src)
+        original_sec = rec.source_duration_sec if rec.source_duration_sec is not None else source_sec
+        if source_sec is not None and source_sec <= keep + audio_trim.LENGTH_TOLERANCE_SEC:
+            rec.source_duration_sec = _whole(original_sec)
+            rec.stored_duration_sec = _whole(source_sec)
+            db.commit()
+            log.info("WhatsApp merged recording within the call: call %s, stored %.1f s (kept 0 s .. %s s)",
+                     call_id, source_sec, keep)
+            return
+        out = os.path.join(work, "out" + audio_convert.TARGET_EXTENSION)
+        stored_sec = audio_trim.trim_file(src, keep, out, source_sec)
+        new_key = f"{call.id}{audio_convert.TARGET_EXTENSION}"
+        with open(out, "rb") as fh:
+            store.put(new_key, fh, audio_convert.TARGET_CONTENT_TYPE)
+        rec.storage_key = new_key
+        rec.size_bytes = os.path.getsize(out)
+        rec.mime_type = audio_convert.TARGET_CONTENT_TYPE
+        rec.source_duration_sec = _whole(original_sec)
+        rec.stored_duration_sec = _whole(stored_sec)
+        db.commit()
+        trimmed = (original_sec - stored_sec) if original_sec is not None else None
+        log.info("WhatsApp merged recording trimmed: call %s, file %s, stored %.1f s, trimmed %s "
+                 "(kept 0 s .. call %s s + %s s)", call_id, _sec(original_sec), stored_sec, _sec(trimmed),
+                 call.duration_sec or 0, audio_trim.KEEP_AFTER_CALL_SEC)
+        if old_key != new_key:
+            delete_stored([old_key])
+    except Exception:
+        log.exception("WhatsApp merged recording for call %s could not be trimmed: deleting it "
+                      "(the phone is asked for it again)", call_id)
+        db.rollback()
+        rec = db.query(models.Recording).filter(models.Recording.call_id == call_id).first()
+        call = db.get(models.Call, call_id)
+        keys = {k for k in (old_key, new_key, rec.storage_key if rec is not None else None) if k}
+        if rec is not None:
+            db.delete(rec)
+        if call is not None:
+            call.recording_status = "pending"
+        db.commit()
+        delete_stored(sorted(keys))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _whole(sec: Optional[float]) -> Optional[int]:
+    return None if sec is None else int(round(sec))
+
+
+def _sec(sec: Optional[float]) -> str:
+    return "?" if sec is None else f"{sec:.1f} s"
 
 
 def _drop(db: Session, cube: models.Call) -> list[str]:

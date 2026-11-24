@@ -404,3 +404,41 @@ def fake_conversion(monkeypatch):
         return seen
 
     return install
+
+
+@pytest.fixture
+def fake_trim(monkeypatch):
+    """Replace ffmpeg in WhatsApp trimming (audio_trim.prepared_whatsapp_audio)
+    for tests that upload placeholder bytes: the upload is stored as it came,
+    or through audio_convert.converted_to_m4a (so fake_conversion still
+    applies) when it needs conversion, and every file reads as 0 s long (so a
+    merge never re-trims it). Returns the keep_sec of each upload. The real trimming
+    is tested in test_whatsapp_privacy.py."""
+    from contextlib import contextmanager
+    import shutil
+    import tempfile
+    from app.services import audio_convert, audio_trim
+
+    kept = []
+
+    @contextmanager
+    def fake(source, ext, keep_sec, needs_conversion):
+        kept.append(keep_sec)
+        if needs_conversion:
+            with audio_convert.converted_to_m4a(source, ext) as path:
+                yield audio_trim.PreparedAudio(path, audio_convert.TARGET_EXTENSION,
+                                               audio_convert.TARGET_CONTENT_TYPE, 0.0, 0.0)
+            return
+        work = tempfile.mkdtemp(prefix="fake-trim-")
+        try:
+            path = os.path.join(work, "in" + (ext or ".m4a"))
+            with open(path, "wb") as f:
+                shutil.copyfileobj(source, f)
+            yield audio_trim.PreparedAudio(path, ext, None, 0.0, 0.0)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    monkeypatch.setattr(audio_trim, "prepared_whatsapp_audio", fake)
+    # A stored placeholder read back (merge, whatsapp_merge.trim_stored_recording) is 0 s too.
+    monkeypatch.setattr(audio_trim, "probe_seconds", lambda path_or_url: 0.0)
+    return kept

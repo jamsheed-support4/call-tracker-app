@@ -9,6 +9,13 @@ Failures are raised as app.services.errors exceptions; the routes map them to HT
 Audio is streamed, never held whole in memory: uploads go to storage straight
 from the file object, AMR conversion works through temp files, and playback and
 the temp-file download read from storage in chunks.
+
+WhatsApp recordings (privacy: Cube ACR sometimes keeps recording after the
+call, so the file can hold room audio) never reach storage untrimmed: an
+answered call's file is cut to 0 s .. duration_sec + 30 s first (audio_trim);
+an unanswered call's (no talk time, missed/rejected/blocked) is ignored; a
+Cube-only call's (no confirmed call) is withheld unless
+STORE_UNCONFIRMED_WHATSAPP_AUDIO is on. Phone recordings are stored as before.
 """
 import io
 import logging
@@ -25,8 +32,11 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.core import config
-from app.core.constants import RECORDING_NOT_WANTED_STATUSES, WHATSAPP_CLIENT_CALL_ID_PREFIX, wants_recording_sql
-from app.services import audio_convert, device_service, whatsapp_merge
+from app.core.constants import (
+    CHANNEL_WHATSAPP, MAX_TRIM_FAILURES, RECORDING_NOT_WANTED_STATUSES, RECORDING_TRIM_FAILED_REASON, RECORDING_WITHHELD_REASON, RECORDING_WITHHELD_STATUS,
+    WHATSAPP_CLIENT_CALL_ID_PREFIX, is_cube_only, needs_recording, wants_recording_sql,
+)
+from app.services import audio_convert, audio_trim, device_service, whatsapp_merge
 from app.services.errors import Forbidden, NotFound, TooLarge, Unavailable
 from app.services.validation import canonical_uuid
 from app import storage
@@ -36,6 +46,9 @@ CALL_NOT_YOURS = "This call belongs to another user"
 NO_RECORDING = "No recording"
 FILE_MISSING = "File missing"
 STORAGE_UNAVAILABLE = "Recording storage unavailable, try again later"
+TRIM_FAILED = "Recording could not be processed, try again later"
+
+log = logging.getLogger(__name__)
 
 # Status of a call whose upload was over the size limit. Not asked for again
 # (see RECORDING_NOT_WANTED_STATUSES); a later upload under the limit still wins.
@@ -58,9 +71,14 @@ def too_large_message(limit: int) -> str:
 
 @dataclass
 class UploadResult:
-    storage_key: str
-    size_bytes: int
-    content_type: str
+    storage_key: Optional[str]   # None: nothing stored
+    size_bytes: int              # of the stored file; 0 if nothing stored
+    content_type: Optional[str]
+    # "uploaded"; for a WhatsApp file that was not stored: "withheld" (Cube-only
+    # call, no confirmed call) or "not_needed" (unanswered call).
+    status: str = "uploaded"
+    source_duration_sec: Optional[float] = None  # WhatsApp: the file as uploaded
+    stored_duration_sec: Optional[float] = None  # WhatsApp: the file as stored
 
 
 def upload_recording(
@@ -80,11 +98,19 @@ def upload_recording(
     if the new file has a different key (another extension), the old file is
     deleted once the database points at the new one.
 
-    Over MAX_UPLOAD_BYTES (as uploaded, or after AMR conversion): nothing is
-    stored, the call is marked too_large (unless it already has a recording)
-    and TooLarge is raised.
+    Over MAX_UPLOAD_BYTES (as uploaded, or after AMR conversion / trimming):
+    nothing is stored, the call is marked too_large (unless it already has a
+    recording) and TooLarge is raised.
     A storage failure while saving is logged and raised as
     Unavailable(STORAGE_UNAVAILABLE); the call keeps its status.
+
+    WhatsApp calls (see the module doc): every upload, re-uploads included, is
+    trimmed to the call before it is stored, and the uploaded and stored
+    lengths are saved on the recording row. A file that can't be trimmed is
+    never stored: Unavailable(TRIM_FAILED), until the MAX_TRIM_FAILURES-th
+    time, when the call is marked withheld and the result is "withheld" (a
+    200, so the phone stops retrying). An unanswered call's or a withheld
+    Cube-only call's file is not read at all; the result's status says why.
     Raises ValidationFailed (bad device_id), NotFound, Forbidden, TooLarge, Unavailable.
     """
     device_id = canonical_uuid(device_id, "device_id")
@@ -108,6 +134,12 @@ def upload_recording(
     if call.user_id != user_id:
         raise Forbidden(CALL_NOT_YOURS)
 
+    whatsapp = call.channel == CHANNEL_WHATSAPP
+    if whatsapp:
+        not_stored = _whatsapp_not_stored(db, call, filename)
+        if not_stored is not None:
+            return not_stored
+
     # Save the audio file to storage, named by call id.
     # AMR/3GP recordings get transcoded to M4A first — browsers can't play them,
     # so the dashboard player would be dead for anything a recorder app like
@@ -118,6 +150,7 @@ def upload_recording(
     ext = audio_convert.extension_of(filename) or ".m4a"
     stored_type = content_type or audio_convert.content_type_for(ext)
     store = storage.get_storage()
+    prepared: Optional[audio_trim.PreparedAudio] = None
 
     # Every temp file (spooled upload, conversion output) is closed and
     # deleted when this block exits, however it exits.
@@ -126,7 +159,22 @@ def upload_recording(
         if size > limit:
             _reject_too_large(db, call, limit, f"over {limit} bytes uploaded")
 
-        if audio_convert.needs_conversion(filename, content_type):
+        if whatsapp:
+            # Trimmed (and AMR/3GP converted) in one go. Never falls back to
+            # the original: the untrimmed file must not reach storage.
+            keep = audio_trim.keep_seconds(call.duration_sec)
+            try:
+                prepared = cleanup.enter_context(audio_trim.prepared_whatsapp_audio(
+                    source, ext, keep, audio_convert.needs_conversion(filename, content_type)))
+            except audio_trim.TrimFailed as e:
+                return _trim_failed(db, call, keep, e)
+            if prepared.content_type is not None:
+                ext, stored_type = prepared.extension, prepared.content_type
+            size = os.path.getsize(prepared.path)
+            if size > limit:
+                _reject_too_large(db, call, limit, f"{size} bytes after trimming")
+            source = cleanup.enter_context(open(prepared.path, "rb"))
+        elif audio_convert.needs_conversion(filename, content_type):
             start = source.tell()
             try:
                 converted = cleanup.enter_context(audio_convert.converted_to_m4a(source, ext))
@@ -155,21 +203,31 @@ def upload_recording(
             raise Unavailable(STORAGE_UNAVAILABLE)
 
     # Record it in the DB (or update if it already exists).
+    source_sec = prepared.source_sec if prepared else None
+    stored_sec = prepared.stored_sec if prepared else None
+    lengths = {"source_duration_sec": _whole(source_sec), "stored_duration_sec": _whole(stored_sec)}
     existing = db.query(models.Recording).filter(models.Recording.call_id == call.id).first()
     old_key = existing.storage_key if existing else None
     if existing:
         existing.storage_key = stored_name
         existing.size_bytes = size
         existing.mime_type = stored_type
+        for k, v in lengths.items():
+            setattr(existing, k, v)
     else:
         db.add(models.Recording(
             call_id=call.id,
             storage_key=stored_name,
             size_bytes=size,
             mime_type=stored_type,
+            **lengths,
         ))
     call.recording_status = "uploaded"
     db.commit()
+    if prepared:
+        log.info("WhatsApp recording stored: call %s, file %s, stored %s, trimmed %s "
+                 "(kept 0 s .. call %s s + %s s)", call.id, _sec(source_sec), _sec(stored_sec),
+                 _sec(prepared.trimmed_sec), call.duration_sec or 0, audio_trim.KEEP_AFTER_CALL_SEC)
 
     # Only now that the DB points at the new file is the old one unused.
     # A failed delete leaves an orphan file, not a broken recording: log it
@@ -180,7 +238,78 @@ def upload_recording(
         except Exception:
             logging.exception("Could not delete replaced recording %s from storage", old_key)
 
-    return UploadResult(storage_key=stored_name, size_bytes=size, content_type=stored_type)
+    return UploadResult(storage_key=stored_name, size_bytes=size, content_type=stored_type,
+                        source_duration_sec=source_sec, stored_duration_sec=stored_sec)
+
+
+def _whole(sec: Optional[float]) -> Optional[int]:
+    return None if sec is None else int(round(sec))
+
+
+def _sec(sec: Optional[float]) -> str:
+    return "?" if sec is None else f"{sec:.1f} s"
+
+
+def _trim_failed(db: Session, call: models.Call, keep: int, error: Exception) -> UploadResult:
+    """A WhatsApp upload that couldn't be trimmed: nothing is stored. Counted
+    on the call; below MAX_TRIM_FAILURES it is Unavailable(TRIM_FAILED) (503,
+    the phone retries). At MAX_TRIM_FAILURES the call is marked withheld
+    (reason RECORDING_TRIM_FAILED_REASON, so it leaves /recordings/pending and
+    need_recording) and the upload gets a 200 "withheld", so the phone stops.
+    A call that already has a recording keeps it and its status."""
+    call.recording_trim_failures = (call.recording_trim_failures or 0) + 1
+    failures = call.recording_trim_failures
+    give_up = failures >= MAX_TRIM_FAILURES
+    has_recording = db.query(models.Recording.id).filter(
+        models.Recording.call_id == call.id).first() is not None
+    if give_up and not has_recording:
+        call.recording_status = RECORDING_WITHHELD_STATUS
+    db.commit()
+    log.error("WhatsApp recording for call %s not stored: trimming to %s s failed (%d of %d): %s%s",
+              call.id, keep, failures, MAX_TRIM_FAILURES, error,
+              ("; withheld: %s" % RECORDING_TRIM_FAILED_REASON) if give_up and not has_recording
+              else "; earlier recording kept" if give_up else "")
+    if not give_up:
+        raise Unavailable(TRIM_FAILED)
+    return UploadResult(storage_key=None, size_bytes=0, content_type=None, status=RECORDING_WITHHELD_STATUS)
+
+
+def whatsapp_answered(call: models.Call) -> bool:
+    """A WhatsApp call whose audio may be stored (trimmed): talk time, and
+    incoming/outgoing. Missed/rejected/blocked, 0 s, or any other type never."""
+    return (call.duration_sec or 0) > 0 and needs_recording(call.direction)
+
+
+def _whatsapp_not_stored(db: Session, call: models.Call, filename: Optional[str]) -> Optional[UploadResult]:
+    """For a WhatsApp call whose audio is never stored: record why and say so
+    (a call that already has a recording keeps it and its status). None when
+    the upload is to be stored, trimmed. The upload itself is never read.
+
+    - Cube-only call (no notification: no confirmed call): "withheld", unless
+      STORE_UNCONFIRMED_WHATSAPP_AUDIO is on. With no talk time there is no
+      audio to withhold: "not_needed".
+    - Any other call without talk time, or not incoming/outgoing (missed,
+      rejected, blocked): "not_needed". Re-uploads are ignored the same way.
+    """
+    talk_time = (call.duration_sec or 0) > 0
+    if is_cube_only(call.channel, call.source, call.direction):
+        if talk_time and config.upload_settings.store_unconfirmed_whatsapp_audio:
+            return None
+        status, why = ((RECORDING_WITHHELD_STATUS, RECORDING_WITHHELD_REASON) if talk_time
+                       else ("not_needed", "no talk time"))
+    elif whatsapp_answered(call):
+        return None
+    else:
+        status, why = "not_needed", "unanswered call"
+    has_recording = db.query(models.Recording.id).filter(
+        models.Recording.call_id == call.id).first() is not None
+    if not has_recording:
+        call.recording_status = status
+        db.commit()
+    log.info("WhatsApp recording not stored: call %s, %s (%s, %s s, source %s), file %r, stored 0 s%s",
+             call.id, why, call.direction, call.duration_sec or 0, call.source, filename,
+             "; earlier recording kept" if has_recording else "")
+    return UploadResult(storage_key=None, size_bytes=0, content_type=None, status=status)
 
 
 def _sized_upload(

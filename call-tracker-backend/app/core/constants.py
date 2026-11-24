@@ -13,9 +13,24 @@ NO_RECORDING_DIRECTIONS = ("missed", "rejected", "blocked")
 ANSWERED_DIRECTIONS = ("incoming", "outgoing")
 
 # Stored recording_status values that mean "don't ask the phone for this
-# recording": already stored, no talk time, or rejected as over the size limit.
+# recording": already stored, no talk time, rejected as over the size limit, or
+# withheld (a Cube-only WhatsApp call's audio, never stored: no confirmed call).
 # Used by /recordings/pending and by need_recording in /calls/batch.
-RECORDING_NOT_WANTED_STATUSES = ("uploaded", "not_needed", "too_large")
+RECORDING_WITHHELD_STATUS = "withheld"
+RECORDING_WITHHELD_REASON = "No confirmed call"
+# Withheld after this many uploads of the same WhatsApp call couldn't be trimmed.
+MAX_TRIM_FAILURES = 3
+RECORDING_TRIM_FAILED_REASON = "Couldn't trim recording"
+
+
+def recording_withheld_reason(recording_status: Optional[str], trim_failures: Optional[int]) -> Optional[str]:
+    """Why a call's audio wasn't stored, for a withheld call; None otherwise."""
+    if recording_status != RECORDING_WITHHELD_STATUS:
+        return None
+    if (trim_failures or 0) >= MAX_TRIM_FAILURES:
+        return RECORDING_TRIM_FAILED_REASON
+    return RECORDING_WITHHELD_REASON
+RECORDING_NOT_WANTED_STATUSES = ("uploaded", "not_needed", "too_large", RECORDING_WITHHELD_STATUS)
 
 
 def normalize_direction(direction: Optional[str]) -> str:
