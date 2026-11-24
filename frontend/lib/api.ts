@@ -19,9 +19,19 @@ export type Call = {
   outcome?: string;
   // What the Recording column shows, decided by the backend. Absent from older backends.
   recording_state?: RecordingState;
+  // Why there is no audio when the backend chose not to store it ("No confirmed
+  // call" for a withheld WhatsApp recording); null otherwise. Absent from older backends.
+  recording_reason?: string | null;
 };
 
-export type RecordingState = "uploaded" | "pending" | "no_recording" | "not_found" | "too_large" | "none";
+export type RecordingState =
+  | "uploaded"
+  | "pending"
+  | "no_recording"
+  | "not_found"
+  | "too_large"
+  | "withheld"
+  | "none";
 
 // The outcome values the calls list and export can filter on.
 export type Outcome = "unanswered";

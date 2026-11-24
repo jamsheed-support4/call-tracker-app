@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.api.deps import get_db, require_admin
 from app.core import clock
-from app.core.constants import IST
+from app.core.constants import IST, recording_withheld_reason
 from app.db.session import SessionLocal
 from app.schemas.calls import CallOut, CallPage
 from app.services import call_service
@@ -56,6 +56,7 @@ def list_calls(
         CallOut.model_validate(c).model_copy(update={
             "agent_name": c.user.name if c.user else None,
             "recording_state": call_service.recording_state(c, now),
+            "recording_reason": recording_withheld_reason(c.recording_status, c.recording_trim_failures),
         })
         for c in rows
     ]

@@ -15,7 +15,7 @@ from conftest import add_call, ist
 
 CALL_KEYS = {"id", "phone_number", "contact_name", "direction", "started_at",
              "duration_sec", "recording_status", "agent_name", "channel", "source", "outcome",
-             "recording_state", "is_group"}
+             "recording_state", "is_group", "recording_reason"}
 
 
 def calls(api, admin, **params):
@@ -46,6 +46,7 @@ def test_list_default_newest_first_and_shape(api, admin, sample_calls):
         "direction": "outgoing", "started_at": c1["started_at"], "duration_sec": 125,
         "recording_status": "uploaded", "agent_name": "Asha", "channel": "phone", "source": None,
         "outcome": "outgoing", "recording_state": "uploaded", "is_group": None,
+        "recording_reason": None,
     }
     assert datetime.fromisoformat(c1["started_at"]) == ist(2026, 1, 10, 9, 0)
     assert body["items"][3]["contact_name"] is None

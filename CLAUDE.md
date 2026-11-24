@@ -52,7 +52,8 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Production is on Alembic** (stamped `0001_baseline` and upgraded on
   6 Nov 2026). Every deploy runs `alembic upgrade head` via
   `docker-entrypoint.sh` before uvicorn, so merging a migration to `main`
-  applies it to production. Head on `main`: `0008_device_status`.
+  applies it to production. Head on `main`: `0008_device_status`
+  (`0009_whatsapp_audio_privacy` on the WhatsApp-privacy branch, not merged yet).
 
 ## How key things work (don't reinvent these)
 
@@ -79,6 +80,28 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
   413 and the call is marked `too_large`: nothing is stored, and the call
   drops out of `/recordings/pending` and `need_recording` so the phone stops
   retrying (a later upload under the limit still succeeds).
+- **WhatsApp room-audio privacy:** Cube ACR sometimes keeps recording after a
+  WhatsApp call ends, so WhatsApp audio never reaches storage untrimmed
+  (`app/services/audio_trim.py`, shared with `scripts/privacy_cleanup_whatsapp.py --trim`).
+  Every upload of an answered call (incoming/outgoing, talk time), re-uploads
+  included, is cut to 0 s .. `duration_sec` + 30 s (re-encoded to M4A unless
+  already within that); a file that can't be trimmed gets a 503 and nothing is
+  stored, counted in `calls.recording_trim_failures`; the 3rd failure
+  (`MAX_TRIM_FAILURES`) marks the call withheld (reason "Couldn't trim
+  recording") and returns 200, so the phone stops retrying. Unanswered calls (0 s, missed/rejected/blocked): the file is ignored
+  (200, `status` "not_needed"). Cube-only calls: withheld (200, `status`
+  "withheld", `recording_status` "withheld", reason "No confirmed call") unless
+  `STORE_UNCONFIRMED_WHATSAPP_AUDIO` (default false). The upload size check
+  (413) still runs on the file as sent. `recordings.source_duration_sec` /
+  `stored_duration_sec` (migration 0009) hold the lengths; each upload logs
+  call id, file length, stored length and seconds trimmed. A stored Cube
+  recording moved by a merge is trimmed to the kept call after the commit
+  (`whatsapp_merge.trim_merged`; on failure it is deleted and the call goes
+  back to pending). Dashboard: "Recording withheld — call not confirmed"
+  (no player). `/admin/health` issue `cube_kept_recording` ("Cube kept
+  recording after call") when the active phone had an upload trimmed by more
+  than 5 min, or withheld as "No confirmed call", in the last 7 days. Phone (cellular) recordings
+  are unchanged.
 - **WhatsApp duplicate merge:** apps up to v1.3.1 stored one answered
   WhatsApp call twice when the contact name had symbols ("0016/2118 X" vs
   Cube's "0016_2118 X"): the notification call plus a Cube-only fallback call

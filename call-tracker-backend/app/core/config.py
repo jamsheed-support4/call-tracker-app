@@ -62,6 +62,10 @@ class UploadSettings(BaseSettings):
     # Largest recording accepted, in bytes, checked on the upload and again on
     # the converted file. 50,000,000 stays under Supabase's 50 MB per-file limit.
     max_upload_bytes: PositiveInt = 50_000_000
+    # Store the audio of Cube-only WhatsApp calls (a Cube file with no
+    # WhatsApp notification: no confirmed call, so it may be room audio).
+    # Off = withheld (recording_status "withheld"), nothing stored.
+    store_unconfirmed_whatsapp_audio: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

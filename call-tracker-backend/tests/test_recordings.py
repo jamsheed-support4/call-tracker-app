@@ -16,6 +16,12 @@ from app.storage.local import LocalStorage
 from conftest import add_call, add_recording
 
 
+@pytest.fixture(autouse=True)
+def _placeholder_audio(fake_trim):
+    """WhatsApp uploads here are placeholder bytes: no real trimming (that is
+    test_whatsapp_privacy.py). Phone uploads never trim, so they're unaffected."""
+
+
 def upload(api, agent, client_call_id, filename="rec.m4a", data=b"audio-bytes",
            content_type="audio/mp4", device_id=None, client_key=None):
     form = {"device_id": device_id or agent.device_id}
@@ -451,15 +457,19 @@ def test_late_cube_recording_attaches_to_synced_whatsapp_call(api, admin, agent,
     assert api.get(f"/admin/calls/{call_id}/recording", headers=admin.headers).content == b"converted"
 
 
-def test_recording_attaches_to_whatsapp_call_with_no_talk_time_yet(api, agent, fake_storage):
-    # Synced with 0 s (not_needed) or as 'unknown': an upload still attaches.
+def test_whatsapp_call_with_no_talk_time_or_cube_only_stores_no_audio(api, agent, fake_storage):
+    # Privacy: 0 s (not_needed) is ignored, a Cube-only call is withheld; both a 200.
     wa_batch(api, agent, "z", "outgoing", 0)
     wa_batch(api, agent, "u", "unknown", 30, source="cube")
     for key in ("z", "u"):
         assert upload(api, agent, None, client_key=key).status_code == 200
+    assert fake_storage.files == {}
     db = SessionLocal()
-    assert {c.recording_status for c in db.query(models.Call).all()} == {"uploaded"}
-    db.close()
+    try:
+        assert {c.client_key: c.recording_status for c in db.query(models.Call).all()} == {
+            "z": "not_needed", "u": "withheld"}
+    finally:
+        db.close()
 
 
 def test_cube_only_call_with_talk_time_is_in_the_pending_list(api, agent, fake_storage):

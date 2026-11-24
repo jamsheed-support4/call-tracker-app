@@ -30,7 +30,11 @@ from app import models
 from app.core import clock, config, office_hours
 from app.core.constants import ANSWERED_DIRECTIONS, CHANNEL_PHONE, CHANNEL_WHATSAPP, IST, as_ist
 from app.services import agent_status_service as status_svc
-from app.services.health_issues import GOOD_COVERAGE, Issue, IssueInput, build_issues, missing_permission_keys, permission_list
+from app.core.constants import MAX_TRIM_FAILURES, RECORDING_WITHHELD_STATUS
+from app.services.health_issues import (
+    CUBE_OVERRUN_DAYS, CUBE_OVERRUN_TRIM_SEC, GOOD_COVERAGE, Issue, IssueInput, build_issues,
+    missing_permission_keys, permission_list,
+)
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90
@@ -153,6 +157,31 @@ def _offline_stats(db: Session, agent_ids: list[str], now: datetime) -> dict[str
     return stats
 
 
+def _cube_overrun_counts(db: Session, agent_ids: list[str], now: datetime) -> dict[str, tuple[int, int]]:
+    """Per agent, on their active device, WhatsApp calls of the last
+    CUBE_OVERRUN_DAYS days: (recordings trimmed by more than
+    CUBE_OVERRUN_TRIM_SEC, recordings withheld)."""
+    if not agent_ids:
+        return {}
+    Call, Rec, Device = models.Call, models.Recording, models.Device
+    trimmed = (Rec.source_duration_sec - Rec.stored_duration_sec) > CUBE_OVERRUN_TRIM_SEC
+    rows = (
+        db.query(Call.user_id,
+                 func.count(Call.id).filter(trimmed),
+                 # Withheld as "No confirmed call"; not after failed trims (not Cube over-recording).
+                 func.count(Call.id).filter(Call.recording_status == RECORDING_WITHHELD_STATUS,
+                                            func.coalesce(Call.recording_trim_failures, 0) < MAX_TRIM_FAILURES))
+        .join(Device, Device.id == Call.device_id)
+        .outerjoin(Rec, Rec.call_id == Call.id)
+        .filter(Call.user_id.in_(agent_ids), Device.deactivated_at.is_(None),
+                Call.channel == CHANNEL_WHATSAPP,
+                Call.started_at >= now - timedelta(days=CUBE_OVERRUN_DAYS), Call.started_at <= now)
+        .group_by(Call.user_id)
+        .all()
+    )
+    return {user_id: (t, w) for user_id, t, w in rows}
+
+
 def agent_health(
     db: Session,
     *,
@@ -269,6 +298,7 @@ def agent_health(
 
     rows = q.order_by(models.User.name).all()
     offline = _offline_stats(db, [r.id for r in rows], now)
+    cube_overrun = _cube_overrun_counts(db, [r.id for r in rows], now)
     agents = []
     for r in rows:
         # An upload counted for a call that is (oddly) not "expected" can't push coverage past 100%.
@@ -285,6 +315,8 @@ def agent_health(
             whatsapp_calls_any=r.wa_any, whatsapp_uploaded_any=r.wa_uploaded_any,
             recording_sources=r.recording_sources, app_version=r.app_version,
             contacts_permission=r.contacts_permission, missing_permissions=missing_permissions,
+            cube_trimmed_long=cube_overrun.get(r.id, (0, 0))[0],
+            cube_withheld=cube_overrun.get(r.id, (0, 0))[1],
         ), now)
         agents.append(AgentHealth(
             user_id=r.id,

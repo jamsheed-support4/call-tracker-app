@@ -5,7 +5,8 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, computed_field, field_validator, model_validator
 
 from app.core.constants import (
-    CHANNEL_PHONE, CHANNEL_WHATSAPP, MAX_CONTACT_NAME_LENGTH, UNKNOWN_DIRECTION,
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, MAX_CONTACT_NAME_LENGTH,
+    UNKNOWN_DIRECTION,
     call_outcome, normalize_direction, whatsapp_client_call_id,
 )
 
@@ -97,8 +98,12 @@ class CallOut(BaseModel):
     source: Optional[str] = None            # WhatsApp: notification / cube
     is_group: Optional[bool] = None         # WhatsApp group call; null = not reported / phone
     # What the dashboard's Recording column shows (call_service.recording_state):
-    # uploaded / pending / no_recording / not_found / too_large / none.
+    # uploaded / pending / no_recording / not_found / too_large / withheld / none.
     recording_state: Optional[str] = None
+    # Why there is no audio when the backend chose not to store it (withheld):
+    # "No confirmed call" (Cube-only WhatsApp call) or "Couldn't trim
+    # recording"; null otherwise (call_service.recording_reason).
+    recording_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

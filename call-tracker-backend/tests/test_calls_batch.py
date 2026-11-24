@@ -2,7 +2,10 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from app import models
+from app.core import config
 from app.db.session import SessionLocal
 from conftest import add_call
 
@@ -445,16 +448,22 @@ def test_cube_only_call_resent_with_talk_time_becomes_pending(api, agent):
     assert (row.duration_sec, row.recording_status) == (40, "pending")
 
 
-def test_cube_only_call_is_no_longer_wanted_once_uploaded(api, agent, fake_storage):
+@pytest.mark.parametrize("store_unconfirmed,status", [(False, "withheld"), (True, "uploaded")])
+def test_cube_only_call_is_no_longer_wanted_once_uploaded(api, agent, fake_storage, fake_trim, monkeypatch,
+                                                          store_unconfirmed, status):
+    # Default: the Cube-only call's audio is withheld (privacy); with
+    # STORE_UNCONFIRMED_WHATSAPP_AUDIO it is stored. Either way it isn't asked for again.
+    monkeypatch.setattr(config.upload_settings, "store_unconfirmed_whatsapp_audio", store_unconfirmed)
     batch(api, agent, [wa("c3", "unknown", 25, source="cube")])
     res = api.post("/recordings/upload", headers=agent.headers,
                    data={"device_id": agent.device_id, "client_key": "c3"},
                    files={"file": ("rec.m4a", b"audio", "audio/mp4")})
     assert res.status_code == 200
+    assert res.json()["status"] == status
     resend = batch(api, agent, [wa("c3", "unknown", 25, source="cube")])
     assert resend.json()["need_recording_keys"] == []
     [row] = stored(user_id=agent.id)
-    assert row.recording_status == "uploaded"
+    assert row.recording_status == status
 
 
 def test_whatsapp_missed_call_has_no_talk_time(api, agent):

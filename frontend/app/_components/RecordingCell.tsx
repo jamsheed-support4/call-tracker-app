@@ -28,6 +28,20 @@ export default function RecordingCell({ call }: { call: Call }) {
       return <Badge tone="danger">Not found</Badge>;
     case "too_large":
       return <Badge tone="danger">Too large</Badge>;
+    case "withheld": {
+      // WhatsApp audio the backend never stored (privacy), so no player: a Cube-only
+      // call ("No confirmed call"), or a file that couldn't be trimmed to the call.
+      const reason = call.recording_reason ?? "No confirmed call";
+      const label =
+        reason === "Couldn't trim recording"
+          ? "Recording withheld — couldn't trim"
+          : "Recording withheld — call not confirmed";
+      return (
+        <span title={reason}>
+          <Badge className="normal-case">{label}</Badge>
+        </span>
+      );
+    }
     case "none":
       return <span className="text-body text-muted">—</span>;
   }

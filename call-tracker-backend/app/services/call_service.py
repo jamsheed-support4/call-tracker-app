@@ -22,7 +22,7 @@ from sqlalchemy.orm import Query, Session, joinedload
 
 from app import models
 from app.core.constants import (
-    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, OUTCOMES, RECORDING_NOT_WANTED_STATUSES, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
+    CHANNEL_PHONE, CHANNEL_WHATSAPP, CHANNELS, IST, OUTCOMES, RECORDING_NOT_WANTED_STATUSES, RECORDING_WITHHELD_STATUS, as_ist, is_no_recording_direction, is_no_recording_direction_sql,
     UNANSWERED_OUTCOME, call_outcome, is_unanswered_sql, normalize_direction,
     wants_recording, wants_recording_sql,
 )
@@ -215,6 +215,7 @@ def receive_batch(
     new_rows = [r for i, r in enumerate(rows) if i not in skipped]
     merged_keys: set[str] = set()
     stale_recordings: list[str] = []
+    pairs: list[whatsapp_merge.Pair] = []
     if new_rows:
         stmt = pg_insert(models.Call).values(new_rows).on_conflict_do_nothing(constraint="uq_device_call")
         db.execute(stmt)
@@ -226,6 +227,8 @@ def receive_batch(
         merged_keys = {p.cube.client_key for p in pairs if p.action != whatsapp_merge.KEEP}
     db.commit()
     whatsapp_merge.delete_stored(stale_recordings)
+    # A stored Cube recording that moved to a kept call: cut to that call (privacy).
+    whatsapp_merge.trim_merged(db, pairs)
 
     # A sent Cube call merged away now (or before) counts as skipped.
     for i, r in enumerate(rows):
@@ -545,6 +548,7 @@ RECORDING_NONE_EXPECTED = "no_recording" # "No recording": won't come
 RECORDING_NOT_FOUND = "not_found"
 RECORDING_TOO_LARGE = "too_large"
 RECORDING_NO_BADGE = "none"              # nothing to show: no talk time / missed
+RECORDING_WITHHELD = RECORDING_WITHHELD_STATUS  # "Recording withheld — call not confirmed": no player
 # A WhatsApp call's Cube recording counts as on its way this long after the call ends.
 WHATSAPP_PENDING_FOR = timedelta(minutes=30)
 
@@ -562,7 +566,8 @@ def recording_state(call: models.Call, now: datetime) -> str:
     uploaded, else pending.
 
     WhatsApp calls: uploaded always plays. Unanswered (no talk time, or
-    missed/rejected/blocked): none. too_large stays. Otherwise "pending" only
+    missed/rejected/blocked): none. too_large and withheld (a Cube-only
+    call's audio, not stored: no confirmed call) stay. Otherwise "pending" only
     while it can still come: the call's device reports WhatsApp recording on
     (recording_sources.whatsapp_recording) and the call ended less than
     WHATSAPP_PENDING_FOR ago; after that, "no_recording". (The backend never
@@ -581,8 +586,8 @@ def recording_state(call: models.Call, now: datetime) -> str:
     duration = call.duration_sec or 0
     if duration <= 0 or is_no_recording_direction(call.direction):
         return RECORDING_NO_BADGE
-    if status == RECORDING_TOO_LARGE:
-        return RECORDING_TOO_LARGE
+    if status in (RECORDING_TOO_LARGE, RECORDING_WITHHELD):
+        return status
     if (status in (None, "pending") and call.started_at is not None and _whatsapp_recording_on(call)
             and now - (call.started_at + timedelta(seconds=duration)) < WHATSAPP_PENDING_FOR):
         return RECORDING_PENDING

@@ -21,7 +21,7 @@ class Call(Base):
     direction = Column(String)          # incoming / outgoing / missed / rejected
     started_at = Column(DateTime(timezone=True))
     duration_sec = Column(Integer, default=0)
-    recording_status = Column(String, default="pending")  # pending/uploaded/not_found/not_needed/too_large
+    recording_status = Column(String, default="pending")  # pending/uploaded/not_found/not_needed/too_large/withheld
     created_at = Column(DateTime(timezone=True), default=utcnow)
     # phone_number in E.164 ("+919995817432"), for matching a lead's number
     # however it was written; NULL when it isn't a valid number. Set by
@@ -38,6 +38,10 @@ class Call(Base):
     # WhatsApp only: a group call (app v1.3.3+). NULL = not reported (older
     # app versions, and every phone call).
     is_group = Column(Boolean)
+    # WhatsApp only: uploads whose audio couldn't be trimmed to the call
+    # (recording_service). At MAX_TRIM_FAILURES the call is marked withheld.
+    # NULL = none.
+    recording_trim_failures = Column(Integer)
 
     device = relationship("Device", back_populates="calls")
     user = relationship("User", back_populates="calls")
