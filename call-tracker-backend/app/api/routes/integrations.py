@@ -1,5 +1,7 @@
-"""Read-only CRM integration API. Server-to-server, X-API-Key only: login
-tokens are not accepted here, and the key is not accepted anywhere else."""
+"""Read-only integration API for the CRM and WorkPulse. Server-to-server,
+X-API-Key only (one key per client): login tokens are not accepted here, and
+the keys are not accepted anywhere else. Every route on `router` also requires
+a scope; what each client holds is config.IntegrationSettings.scopes."""
 from datetime import date
 from typing import Literal, Optional
 
@@ -8,7 +10,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from app.api.deps import get_db, require_integration_key
+from app.api.deps import get_db, require_integration_key, require_integration_scope
+from app.core.config import SCOPE_AGENTS, SCOPE_CALLS, SCOPE_RECORDINGS
 from app.schemas.integrations import (
     IntegrationAgentOut, IntegrationCallOut, IntegrationCallPage, RecordingUrlOut,
 )
@@ -33,12 +36,22 @@ def _http_error(e: ServiceError) -> HTTPException:
     return HTTPException(status_code=_STATUS.get(type(e), 500), detail=e.message)
 
 
-@router.get("/agents", response_model=list[IntegrationAgentOut])
-def list_agents(db: Session = Depends(get_db)):
-    return [IntegrationAgentOut.from_user(u) for u in integration_service.list_agents(db)]
+@router.get("/agents", response_model=list[IntegrationAgentOut],
+            dependencies=[Depends(require_integration_scope(SCOPE_AGENTS))])
+def list_agents(
+    employee_code: Optional[str] = Query(
+        default=None, description="Only the agent with this employee code, in any case"),
+    db: Session = Depends(get_db),
+):
+    try:
+        agents = integration_service.list_agents(db, employee_code=employee_code)
+    except ServiceError as e:
+        raise _http_error(e) from e
+    return [IntegrationAgentOut.from_user(u) for u in agents]
 
 
-@router.get("/calls", response_model=IntegrationCallPage)
+@router.get("/calls", response_model=IntegrationCallPage,
+            dependencies=[Depends(require_integration_scope(SCOPE_CALLS))])
 def list_calls(
     agent_ids: Optional[str] = Query(default=None, description="Comma-separated agent ids"),
     phones: Optional[str] = Query(default=None, description="Comma-separated numbers, any format"),
@@ -63,7 +76,8 @@ def list_calls(
     )
 
 
-@router.get("/calls/{call_id}", response_model=IntegrationCallOut)
+@router.get("/calls/{call_id}", response_model=IntegrationCallOut,
+            dependencies=[Depends(require_integration_scope(SCOPE_CALLS))])
 def get_call(call_id: str, db: Session = Depends(get_db)):
     try:
         return IntegrationCallOut.from_call(integration_service.get_call(db, call_id))
@@ -72,12 +86,17 @@ def get_call(call_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/calls/{call_id}/recording-url", response_model=RecordingUrlOut)
-def recording_url(call_id: str, request: Request, db: Session = Depends(get_db)):
+def recording_url(
+    call_id: str,
+    request: Request,
+    client: str = Depends(require_integration_scope(SCOPE_RECORDINGS)),
+    db: Session = Depends(get_db),
+):
     try:
         link = integration_service.recording_link(db, call_id)
         url = link.url
-        if url is None:  # storage can't presign (local): our own signed link
-            token = integration_service.recording_token(link.call_id)
+        if url is None:  # storage can't presign (local): our own link, signed for this client
+            token = integration_service.recording_token(link.call_id, client=client)
             url = str(request.url_for("play_recording", call_id=link.call_id)
                       .include_query_params(token=token))
     except ServiceError as e:

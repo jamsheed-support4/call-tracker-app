@@ -339,6 +339,18 @@
               }
             ],
             "title": "Password"
+          },
+
+          "employee_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           }
         },
         "required": [
@@ -385,6 +397,17 @@
           "role": {
             "title": "Role",
             "type": "string"
+          },
+          "employee_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           }
         },
         "required": [
@@ -428,6 +451,17 @@
               }
             ],
             "title": "Password"
+          },
+          "employee_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           }
         },
         "required": [
@@ -1378,6 +1412,18 @@
       },
       "IntegrationAgentOut": {
         "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
           "email": {
             "anyOf": [
               {
@@ -1388,6 +1434,17 @@
               }
             ],
             "title": "Email"
+          },
+          "employee_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Employee Code"
           },
           "id": {
             "title": "Id",
@@ -3351,6 +3408,26 @@
     "/integrations/agents": {
       "get": {
         "operationId": "list_agents_integrations_agents_get",
+        "parameters": [
+          {
+            "description": "Only the agent with this employee code, in any case",
+            "in": "query",
+            "name": "employee_code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the agent with this employee code, in any case",
+              "title": "Employee Code"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3365,6 +3442,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [

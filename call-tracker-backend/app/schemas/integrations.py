@@ -15,10 +15,16 @@ class IntegrationAgentOut(BaseModel):
     phone: Optional[str] = None  # agents have no phone number stored yet: always null
     email: Optional[str] = None
     is_active: bool
+    employee_code: Optional[str] = None    # users.workpulse_employee_id, upper case; null = none
+    created_at: Optional[datetime] = None  # ISO 8601 with offset, India time (+05:30)
 
     @classmethod
     def from_user(cls, user: models.User) -> "IntegrationAgentOut":
-        return cls(id=user.id, name=user.name, phone=None, email=user.email, is_active=user.is_active)
+        return cls(
+            id=user.id, name=user.name, phone=None, email=user.email, is_active=user.is_active,
+            employee_code=user.workpulse_employee_id,
+            created_at=user.created_at.astimezone(IST) if user.created_at else None,
+        )
 
 
 class IntegrationCallAgent(BaseModel):

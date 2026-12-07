@@ -28,8 +28,11 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://dialync:dialync@db:5432/dialync
       SECRET_KEY: local-dev-secret-not-for-production
-      # X-API-Key for /integrations/* (local only; set a real one on Render).
+      # X-API-Key for /integrations/*, one key per client: the CRM and WorkPulse
+      # (local only; set real ones on Render). WorkPulse gets recording links
+      # only with WORKPULSE_RECORDING_ACCESS: "true".
       INTEGRATION_API_KEY: local-dev-integration-key
+      WORKPULSE_INTEGRATION_API_KEY: local-dev-workpulse-key
       # X-Internal-Job-Token for POST /internal/jobs/status-check (local only).
       INTERNAL_JOB_TOKEN: local-dev-job-token
       # The in-process 30-minute office-hours status check (app/scheduler.py).
