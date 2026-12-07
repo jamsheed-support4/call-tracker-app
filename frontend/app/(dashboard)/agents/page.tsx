@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -22,13 +23,15 @@ import { Stacked, TBody, THead, Table, Td, Th, Tr } from "@/app/_components/Tabl
 import { LoadingRows, StatePanel } from "@/app/_components/TableState";
 import { useToast } from "@/app/_components/ToastProvider";
 import { formatCount } from "@/app/_components/format";
+import {
+  EMPLOYEE_CODE_FORMAT_MESSAGE,
+  EMPLOYEE_CODE_MAX_LENGTH,
+  EMPLOYEE_CODE_PATTERN,
+  toEmployeeCodeInput,
+} from "./employeeCode";
 
-const TABLE_COLUMNS = 5;
-
-// Mirrors the backend's minimum; a password is optional, but a short one is rejected.
+const TABLE_COLUMNS = 6;
 const MIN_PASSWORD_LENGTH = 8;
-
-// How long a freshly created agent's row stays outlined.
 const HIGHLIGHT_MS = 10000;
 
 export default function AgentsPage() {
@@ -37,25 +40,24 @@ export default function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // form state
+  // Create form state
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [employeeCode, setEmployeeCode] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // edit form state
+  // Edit form state
   const [editing, setEditing] = useState<Agent | null>(null);
   const [editName, setEditName] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editPassword, setEditPassword] = useState("");
+  const [editEmployeeCode, setEditEmployeeCode] = useState("");
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
-  // row actions (enable/disable/delete/regenerate)
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  // the just-created agent, outlined so the admin can find its code at a glance
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,37 +69,50 @@ export default function AgentsPage() {
   function load() {
     getAgents()
       .then(setAgents)
-      .catch(() => {}) // a 401 is handled (redirect to login) inside the API layer
+      .catch(() => {})
       .finally(() => setLoading(false));
   }
 
   useEffect(() => {
-    if (!ensureSession()) return; // no token / already expired → redirected to login
+    if (!ensureSession()) return;
     load();
   }, []);
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
+
     if (password && password.length < MIN_PASSWORD_LENGTH) {
       setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
       return;
     }
+
     setSaving(true);
     setError(null);
+
     try {
-      const created = await createAgent(name, email, password || undefined);
+      const created = await createAgent(
+        name,
+        email,
+        password || undefined,
+        employeeCode.trim() || undefined
+      );
+
       toast.success(
         created.connect_code
           ? `Agent "${name}" created — code ${created.connect_code}`
           : `Agent "${name}" created`
       );
+
       setHighlightId(created.id);
       setName("");
       setEmail("");
       setPassword("");
+      setEmployeeCode("");
       load();
     } catch (err) {
-      if (!isUnauthorized(err)) setError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) {
+        setError(err instanceof Error ? err.message : "Failed");
+      }
     } finally {
       setSaving(false);
     }
@@ -108,25 +123,36 @@ export default function AgentsPage() {
     setEditName(a.name);
     setEditEmail(a.email);
     setEditPassword("");
+    setEditEmployeeCode(a.employee_code ?? "");
     setEditError(null);
   }
 
   async function handleEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editing) return;
+
     setEditSaving(true);
     setEditError(null);
+
     try {
       await updateAgent(editing.id, {
         name: editName,
         email: editEmail,
-        password: editPassword || undefined, // blank = keep current password
+        password: editPassword || undefined,
+        ...(editing.employee_code
+          ? {}
+          : editEmployeeCode.trim()
+            ? { employee_code: editEmployeeCode.trim() }
+            : {}),
       });
+
       toast.success(`Agent "${editName}" updated`);
       setEditing(null);
       load();
     } catch (err) {
-      if (!isUnauthorized(err)) setEditError(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) {
+        setEditError(err instanceof Error ? err.message : "Failed");
+      }
     } finally {
       setEditSaving(false);
     }
@@ -135,11 +161,17 @@ export default function AgentsPage() {
   async function handleToggle(a: Agent) {
     setBusyId(a.id);
     try {
-      await updateAgent(a.id, { name: a.name, email: a.email, is_active: !a.is_active });
+      await updateAgent(a.id, {
+        name: a.name,
+        email: a.email,
+        is_active: !a.is_active,
+      });
       toast.success(`Agent "${a.name}" ${a.is_active ? "disabled" : "enabled"}`);
       load();
     } catch (err) {
-      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) {
+        toast.error(err instanceof Error ? err.message : "Failed");
+      }
     } finally {
       setBusyId(null);
     }
@@ -154,15 +186,20 @@ export default function AgentsPage() {
       confirmLabel: "Regenerate code",
       danger: true,
     });
+
     if (!ok) return;
+
     setBusyId(a.id);
     try {
       const updated = await regenerateConnectCode(a.id);
-      // Patch just this row: a full reload would lose nothing but costs a request.
-      setAgents((list) => list.map((x) => (x.id === updated.id ? updated : x)));
+      setAgents((list) =>
+        list.map((x) => (x.id === updated.id ? updated : x))
+      );
       toast.success("New code generated");
     } catch (err) {
-      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) {
+        toast.error(err instanceof Error ? err.message : "Failed");
+      }
     } finally {
       setBusyId(null);
     }
@@ -175,7 +212,9 @@ export default function AgentsPage() {
       confirmLabel: "Delete agent",
       danger: true,
     });
+
     if (!ok) return;
+
     setBusyId(a.id);
     try {
       await deleteAgent(a.id);
@@ -183,8 +222,9 @@ export default function AgentsPage() {
       if (editing?.id === a.id) setEditing(null);
       load();
     } catch (err) {
-      // e.g. "Cannot delete: this agent has N calls. Disable them instead."
-      if (!isUnauthorized(err)) toast.error(err instanceof Error ? err.message : "Failed");
+      if (!isUnauthorized(err)) {
+        toast.error(err instanceof Error ? err.message : "Failed");
+      }
     } finally {
       setBusyId(null);
     }
@@ -195,8 +235,9 @@ export default function AgentsPage() {
       {/* Add agent */}
       <Card className="p-gutter">
         <h2 className="text-h5 text-ink">Add new agent</h2>
+
         <form onSubmit={handleAdd}>
-          <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-3">
+          <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Name">
               <input
                 placeholder="Full name"
@@ -206,6 +247,7 @@ export default function AgentsPage() {
                 className={fieldControlClass}
               />
             </Field>
+
             <Field label="Email">
               <input
                 type="email"
@@ -216,6 +258,11 @@ export default function AgentsPage() {
                 className={fieldControlClass}
               />
             </Field>
+
+            <Field label="WorkPulse Employee Code (optional)">
+              <EmployeeCodeInput value={employeeCode} onChange={setEmployeeCode} />
+            </Field>
+
             <Field label="Password (optional — agents connect with a code)">
               <input
                 placeholder="Leave blank to use a connect code"
@@ -225,7 +272,9 @@ export default function AgentsPage() {
               />
             </Field>
           </div>
+
           {error && <Notice tone="danger">{error}</Notice>}
+
           <Button type="submit" disabled={saving} className="mt-[20px]">
             <Icon name="agents" size="sm" />
             {saving ? "Creating…" : "Add agent"}
@@ -237,8 +286,9 @@ export default function AgentsPage() {
       {editing && (
         <Card className="p-gutter">
           <h2 className="text-h5 text-ink">Edit agent</h2>
+
           <form onSubmit={handleEdit}>
-            <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-3">
+            <div className="mt-[16px] grid grid-cols-1 gap-x-[20px] gap-y-[16px] sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Name">
                 <input
                   placeholder="Full name"
@@ -248,6 +298,7 @@ export default function AgentsPage() {
                   className={fieldControlClass}
                 />
               </Field>
+
               <Field label="Email">
                 <input
                   type="email"
@@ -258,6 +309,20 @@ export default function AgentsPage() {
                   className={fieldControlClass}
                 />
               </Field>
+
+              <Field label="WorkPulse Employee Code">
+                <EmployeeCodeInput
+                  value={editEmployeeCode}
+                  onChange={setEditEmployeeCode}
+                  disabled={Boolean(editing.employee_code)}
+                />
+                <p className="mt-1 text-small text-muted">
+                  {editing.employee_code
+                    ? "This mapping is permanent and cannot be changed."
+                    : "Optional. Once assigned, it cannot be changed or cleared."}
+                </p>
+              </Field>
+
               <Field label="New password (optional — blank = unchanged)">
                 <input
                   placeholder="Blank = keep current"
@@ -267,12 +332,19 @@ export default function AgentsPage() {
                 />
               </Field>
             </div>
+
             {editError && <Notice tone="danger">{editError}</Notice>}
+
             <div className="mt-[20px] flex flex-wrap gap-[12px]">
               <Button type="submit" disabled={editSaving}>
                 {editSaving ? "Saving…" : "Save changes"}
               </Button>
-              <Button type="button" variant="outline" onClick={() => setEditing(null)}>
+
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setEditing(null)}
+              >
                 Cancel
               </Button>
             </div>
@@ -284,9 +356,11 @@ export default function AgentsPage() {
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-[12px] px-gutter pt-gutter">
           <h2 className="text-h4 text-ink">Agents</h2>
+
           {!loading && agents.length > 0 && (
             <span className="text-body text-muted">
-              {formatCount(agents.length)} {agents.length === 1 ? "agent" : "agents"}
+              {formatCount(agents.length)}{" "}
+              {agents.length === 1 ? "agent" : "agents"}
             </span>
           )}
         </div>
@@ -294,17 +368,22 @@ export default function AgentsPage() {
         <div className="mt-[20px] overflow-x-auto">
           {!loading && agents.length === 0 ? (
             <StatePanel icon="agents" title="No agents yet">
-              <p>Add one with the form above to start collecting calls from their phone.</p>
+              <p>
+                Add one with the form above to start collecting calls from
+                their phone.
+              </p>
             </StatePanel>
           ) : (
             <Table>
               <THead>
                 <Th>Agent</Th>
+                <Th>Employee code</Th>
                 <Th>Connect code</Th>
                 <Th>Status</Th>
                 <Th>Call count</Th>
                 <Th className="text-right">Actions</Th>
               </THead>
+
               {loading ? (
                 <LoadingRows columns={TABLE_COLUMNS} />
               ) : (
@@ -313,42 +392,71 @@ export default function AgentsPage() {
                     <Tr
                       key={a.id}
                       className={
-                        highlightId === a.id ? "outline outline-2 -outline-offset-2 outline-primary" : ""
+                        highlightId === a.id
+                          ? "outline outline-2 -outline-offset-2 outline-primary"
+                          : ""
                       }
                     >
                       <Td>
                         <Stacked primary={a.name} secondary={a.email} />
                       </Td>
+
                       <Td>
-                        <ConnectCode code={a.connect_code} onCopied={() => toast.success("Code copied")} />
+                        {a.employee_code ? (
+                          <code className="whitespace-nowrap font-mono text-small font-semibold text-ink">
+                            {a.employee_code}
+                          </code>
+                        ) : (
+                          <span className="text-small text-muted">Unmapped</span>
+                        )}
                       </Td>
+
+                      <Td>
+                        <ConnectCode
+                          code={a.connect_code}
+                          onCopied={() => toast.success("Code copied")}
+                        />
+                      </Td>
+
                       <Td>
                         <Badge tone={a.is_active ? "success" : "muted"}>
                           {a.is_active ? "Active" : "Disabled"}
                         </Badge>
                       </Td>
-                      <Td className="text-muted">{formatCount(a.call_count)}</Td>
+
+                      <Td className="text-muted">
+                        {formatCount(a.call_count)}
+                      </Td>
+
                       <Td>
                         <div className="flex justify-end gap-[6px]">
-                          <IconLink href={`/agents/${a.id}`} icon="view" label={`View ${a.name}`} />
+                          <IconLink
+                            href={`/agents/${a.id}`}
+                            icon="view"
+                            label={`View ${a.name}`}
+                          />
+
                           <IconAction
                             icon="edit"
                             label={`Edit ${a.name}`}
                             disabled={busyId === a.id}
                             onClick={() => startEdit(a)}
                           />
+
                           <IconAction
                             icon="regenerate"
                             label={`Regenerate connect code for ${a.name}`}
                             disabled={busyId === a.id}
                             onClick={() => handleRegenerate(a)}
                           />
+
                           <IconAction
                             icon={a.is_active ? "toggleOn" : "toggleOff"}
                             label={`${a.is_active ? "Disable" : "Enable"} ${a.name}`}
                             disabled={busyId === a.id}
                             onClick={() => handleToggle(a)}
                           />
+
                           {a.call_count === 0 ? (
                             <IconAction
                               icon="trash"
@@ -379,10 +487,62 @@ export default function AgentsPage() {
   );
 }
 
-// The agent's pairing code, in monospace with a copy button beside it. The code
-// never wraps mid-group, so it stays readable when the table scrolls sideways.
-function ConnectCode({ code, onCopied }: { code: string | null; onCopied: () => void }) {
+// The employee-code input of both the Create and the Edit form. Text is uppercased
+// as it is typed or pasted; the pattern and length match the backend's rules, and a
+// mismatch blocks submit with a clear message.
+function EmployeeCodeInput({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const input = e.currentTarget;
+    const upper = toEmployeeCodeInput(input.value);
+    if (upper !== input.value) {
+      // Uppercase in place and put the caret/selection back (the allowed characters
+      // keep their length), so typing or pasting mid-text behaves normally. React
+      // then finds the input already holding the new state and leaves it alone.
+      const { selectionStart, selectionEnd, selectionDirection } = input;
+      input.value = upper;
+      if (selectionStart !== null && selectionEnd !== null) {
+        input.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+      }
+    }
+    input.setCustomValidity(
+      input.validity.patternMismatch ? EMPLOYEE_CODE_FORMAT_MESSAGE : ""
+    );
+    onChange(upper);
+  }
+
+  return (
+    <input
+      placeholder="e.g. OSK-ANG-0001"
+      value={value}
+      onChange={handleChange}
+      maxLength={EMPLOYEE_CODE_MAX_LENGTH}
+      pattern={EMPLOYEE_CODE_PATTERN}
+      title={EMPLOYEE_CODE_FORMAT_MESSAGE}
+      autoCapitalize="characters"
+      readOnly={disabled}
+      disabled={disabled}
+      className={`${fieldControlClass} ${disabled ? "cursor-not-allowed opacity-70" : ""}`}
+    />
+  );
+}
+
+function ConnectCode({
+  code,
+  onCopied,
+}: {
+  code: string | null;
+  onCopied: () => void;
+}) {
   if (!code) return <span className="text-small text-muted">—</span>;
+
   return (
     <div className="flex items-center gap-[6px]">
       <code className="whitespace-nowrap font-mono text-small font-bold tracking-[0.04em] text-ink">
@@ -393,17 +553,24 @@ function ConnectCode({ code, onCopied }: { code: string | null; onCopied: () => 
   );
 }
 
-function CopyButton({ code, onCopied }: { code: string; onCopied: () => void }) {
+function CopyButton({
+  code,
+  onCopied,
+}: {
+  code: string;
+  onCopied: () => void;
+}) {
   const toast = useToast();
+
   async function copy() {
     try {
       await navigator.clipboard.writeText(code);
       onCopied();
     } catch {
-      // No clipboard permission (or an insecure origin) — the code is on screen.
       toast.error("Couldn't copy — select the code and copy it manually");
     }
   }
+
   return (
     <button
       type="button"
@@ -417,13 +584,20 @@ function CopyButton({ code, onCopied }: { code: string; onCopied: () => void }) 
   );
 }
 
-// Inline form/row feedback, in the kit's tinted-strip style.
-function Notice({ tone, children }: { tone: "danger" | "success"; children: React.ReactNode }) {
+function Notice({
+  tone,
+  children,
+}: {
+  tone: "danger" | "success";
+  children: React.ReactNode;
+}) {
   return (
     <p
       role="status"
       className={`mt-[16px] rounded-control px-[16px] py-[10px] text-body ${
-        tone === "danger" ? "bg-danger-tint text-danger-ink" : "bg-success-tint text-success-ink"
+        tone === "danger"
+          ? "bg-danger-tint text-danger-ink"
+          : "bg-success-tint text-success-ink"
       }`}
     >
       {children}
@@ -434,7 +608,6 @@ function Notice({ tone, children }: { tone: "danger" | "success"; children: Reac
 const ICON_BUTTON =
   "flex size-[36px] shrink-0 items-center justify-center rounded-control transition-colors disabled:cursor-not-allowed disabled:opacity-40";
 
-// Row actions lose their text labels, so each carries a title and aria-label.
 function IconAction({
   icon,
   label,
@@ -466,7 +639,15 @@ function IconAction({
   );
 }
 
-function IconLink({ href, icon, label }: { href: string; icon: IconName; label: string }) {
+function IconLink({
+  href,
+  icon,
+  label,
+}: {
+  href: string;
+  icon: IconName;
+  label: string;
+}) {
   return (
     <Link
       href={href}

@@ -72,18 +72,56 @@ class UploadSettings(BaseSettings):
 upload_settings = UploadSettings()
 
 
+# Integration API clients (one key each) and the scopes the /integrations/*
+# routes require (app/api/deps.py: require_integration_scope).
+INTEGRATION_CRM = "crm"
+INTEGRATION_WORKPULSE = "workpulse"
+SCOPE_AGENTS = "agents"          # GET /integrations/agents
+SCOPE_CALLS = "calls"            # GET /integrations/calls and /integrations/calls/{id}
+SCOPE_RECORDINGS = "recordings"  # GET /integrations/calls/{id}/recording-url, and its links
+
+
 class IntegrationSettings(BaseSettings):
-    """The read-only CRM integration API (/integrations/*). Unset or blank
-    INTEGRATION_API_KEY = the API is switched off (503), never open."""
+    """The read-only integration API (/integrations/*). One key per client, so
+    each can be rotated or revoked on its own: INTEGRATION_API_KEY (the CRM) and
+    WORKPULSE_INTEGRATION_API_KEY (WorkPulse). Unset or blank = that key opens
+    nothing; both unset = the API is switched off (503), never open."""
     integration_api_key: Optional[SecretStr] = None
+    workpulse_integration_api_key: Optional[SecretStr] = None
+    # WorkPulse's key reads agents and calls; recording links only when this is true.
+    workpulse_recording_access: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     def api_key(self) -> Optional[str]:
-        """The configured key, or None when the integration API is off."""
+        """The CRM's key, or None when unset."""
         if self.integration_api_key is None:
             return None
         return self.integration_api_key.get_secret_value().strip() or None
+
+    def workpulse_api_key(self) -> Optional[str]:
+        """WorkPulse's key, or None when unset."""
+        if self.workpulse_integration_api_key is None:
+            return None
+        return self.workpulse_integration_api_key.get_secret_value().strip() or None
+
+    def client_keys(self) -> dict[str, str]:
+        """{client: key} for every configured key. Empty = the integration API is off."""
+        keys = {INTEGRATION_CRM: self.api_key(), INTEGRATION_WORKPULSE: self.workpulse_api_key()}
+        return {client: key for client, key in keys.items() if key is not None}
+
+    def scopes(self, client: str) -> frozenset[str]:
+        """What a client may read. The CRM: everything, as before WorkPulse had a
+        key. WorkPulse: agents and calls, plus recordings only with
+        WORKPULSE_RECORDING_ACCESS. Anyone else: nothing."""
+        if client == INTEGRATION_CRM:
+            return frozenset({SCOPE_AGENTS, SCOPE_CALLS, SCOPE_RECORDINGS})
+        if client == INTEGRATION_WORKPULSE:
+            granted = {SCOPE_AGENTS, SCOPE_CALLS}
+            if self.workpulse_recording_access:
+                granted.add(SCOPE_RECORDINGS)
+            return frozenset(granted)
+        return frozenset()
 
 integration_settings = IntegrationSettings()
 

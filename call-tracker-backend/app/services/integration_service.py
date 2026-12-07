@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, joinedload
 from app import models
 from app.core import config
 from app.core.constants import CHANNELS, IST
+from app.core.employee_code import normalize_employee_code
 from app.core.phone import normalize_phone
 from app.services import recording_service
 from app.services.call_service import call_order
@@ -44,19 +45,31 @@ BAD_LINK = "Invalid or expired recording link"
 # Our own signed recording links (for storage that can't presign).
 _LINK_AUDIENCE = "integration-recording"
 _LINK_ALGORITHM = "HS256"
+_LINK_LABEL = b"dialync-recording-link-v1"
 
 
 # ---------- agents ----------
 
-def list_agents(db: Session) -> list[models.User]:
+def parse_employee_code(value: Optional[str]) -> Optional[str]:
+    """An employee code as stored (trimmed, upper case), by the one rule in
+    app.core.employee_code. None = no filter; a blank or malformed code is
+    ValidationFailed."""
+    try:
+        return normalize_employee_code(value)
+    except ValueError as e:
+        raise ValidationFailed(str(e)) from None
+
+
+def list_agents(db: Session, employee_code: Optional[str] = None) -> list[models.User]:
     """Every agent (admins excluded, disabled ones included), ordered by name:
-    the same set /admin/agents lists."""
-    return (
-        db.query(models.User)
-        .filter(models.User.role == "agent")
-        .order_by(models.User.name, models.User.id)
-        .all()
-    )
+    the same set /admin/agents lists. With employee_code, only the agent with
+    that code, in any case (at most one: codes are unique)."""
+    code = parse_employee_code(employee_code)
+    query = db.query(models.User).filter(models.User.role == "agent")
+    if code is not None:
+        # The same case-insensitive comparison agent_service's duplicate check uses.
+        query = query.filter(func.upper(models.User.workpulse_employee_id) == code)
+    return query.order_by(models.User.name, models.User.id).all()
 
 
 # ---------- filters ----------
@@ -219,38 +232,63 @@ def recording_link(db: Session, call_id: str) -> IntegrationRecordingLink:
     return IntegrationRecordingLink(call_id=found.call.id, url=link.url, content_type=link.content_type)
 
 
-def _link_secret() -> str:
-    """The signing key for our own recording links: derived from
-    INTEGRATION_API_KEY (never SECRET_KEY, so a link can't pass as a login
-    token and vice versa). Rotating the API key kills every issued link."""
-    api_key = config.integration_settings.api_key()
+def _link_secret(client: str = config.INTEGRATION_CRM) -> str:
+    """The signing key for recording links issued to `client`: derived from
+    that client's API key (never SECRET_KEY, so a link can't pass as a login
+    token and vice versa). Rotating a client's key kills every link issued to
+    it, and only those. Unavailable when the client has no key."""
+    api_key = config.integration_settings.client_keys().get(client)
     if api_key is None:
         raise Unavailable(INTEGRATIONS_DISABLED)
-    return hmac.new(api_key.encode("utf-8"), b"dialync-recording-link-v1", hashlib.sha256).hexdigest()
+    # The CRM keeps the original label, so its links are unchanged.
+    label = _LINK_LABEL if client == config.INTEGRATION_CRM else _LINK_LABEL + b":" + client.encode("utf-8")
+    return hmac.new(api_key.encode("utf-8"), label, hashlib.sha256).hexdigest()
 
 
-def recording_token(call_id: str, now: Optional[datetime] = None) -> str:
+def recording_token(call_id: str, now: Optional[datetime] = None,
+                    client: str = config.INTEGRATION_CRM) -> str:
     """A token that lets its holder stream this one call's audio for
-    RECORDING_URL_TTL seconds. `now` is for tests."""
+    RECORDING_URL_TTL seconds, signed for `client`. The CRM's tokens are as
+    they always were; another client's carry its name in the kid header.
+    `now` is for tests."""
     issued = now or datetime.now(timezone.utc)
     claims = {
         "sub": canonical_uuid(call_id, "call_id"),
         "aud": _LINK_AUDIENCE,
         "exp": issued + timedelta(seconds=RECORDING_URL_TTL),
     }
-    return jwt.encode(claims, _link_secret(), algorithm=_LINK_ALGORITHM)
+    headers = None if client == config.INTEGRATION_CRM else {"kid": client}
+    return jwt.encode(claims, _link_secret(client), algorithm=_LINK_ALGORITHM, headers=headers)
+
+
+def _link_client(token: str) -> str:
+    """The client a link was issued to: its kid header, none = the CRM. Read
+    before the signature is checked, so it only picks the key to check with."""
+    try:
+        kid = jwt.get_unverified_header(token).get("kid", config.INTEGRATION_CRM)
+    except JWTError:
+        raise Unauthorized(BAD_LINK) from None
+    if not isinstance(kid, str):
+        raise Unauthorized(BAD_LINK)
+    return kid
 
 
 def check_recording_token(call_id: str, token: Optional[str]) -> str:
-    """The canonical call id if `token` is a valid, unexpired link for it.
-    Raises Unauthorized(BAD_LINK), or Unavailable when the API is disabled."""
-    secret = _link_secret()
+    """The canonical call id if `token` is a valid, unexpired link for it,
+    issued to a client that still has its key and recording access. Raises
+    Unauthorized(BAD_LINK), or Unavailable when the API is disabled."""
+    settings = config.integration_settings
+    if not settings.client_keys():
+        raise Unavailable(INTEGRATIONS_DISABLED)
     call_id = canonical_uuid(call_id, "call_id")
     if not token:
         raise Unauthorized(BAD_LINK)
+    client = _link_client(token)
+    if client not in settings.client_keys() or config.SCOPE_RECORDINGS not in settings.scopes(client):
+        raise Unauthorized(BAD_LINK)
     try:
-        claims = jwt.decode(token, secret, algorithms=[_LINK_ALGORITHM], audience=_LINK_AUDIENCE,
-                            options={"require_exp": True, "require_sub": True})
+        claims = jwt.decode(token, _link_secret(client), algorithms=[_LINK_ALGORITHM],
+                            audience=_LINK_AUDIENCE, options={"require_exp": True, "require_sub": True})
     except JWTError:
         raise Unauthorized(BAD_LINK) from None
     if claims.get("sub") != call_id:

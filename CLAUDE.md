@@ -154,13 +154,27 @@ project (package `com.example.calltrackerpoc`), not in this repo. Key files:
 - **Agent management:** admin can create / edit / enable-disable / delete
   agents. Delete is **blocked if the agent has calls** (returns 400) — use
   disable to keep history. `GET /admin/agents` includes a `call_count`.
-- **Integration API:** read-only `/integrations/*` endpoints for the CRM.
-  Protected by `INTEGRATION_API_KEY`, sent in the `X-API-Key` header, and
-  separate from admin/agent JWT auth: login tokens aren't accepted there, and
-  the key isn't accepted anywhere else. If the key is unset, the API returns 503.
+- **Integration API:** read-only `/integrations/*` endpoints for the CRM and
+  WorkPulse. Each client has its own key, sent in the `X-API-Key` header:
+  `INTEGRATION_API_KEY` (CRM) and `WORKPULSE_INTEGRATION_API_KEY` (WorkPulse).
+  Both are separate from admin/agent JWT auth: login tokens aren't accepted
+  there, and the keys aren't accepted anywhere else. If neither key is set, the
+  API returns 503. Every route also requires a scope
+  (`require_integration_scope` in `app/api/deps.py`; who holds what is
+  `IntegrationSettings.scopes` in `app/core/config.py`): the CRM holds all of
+  them; WorkPulse holds `agents` and `calls`, plus `recordings`
+  (`recording-url`) only when `WORKPULSE_RECORDING_ACCESS` is true. A missing
+  scope is a 403, and a new route must declare one (a test checks).
   The one exception is `GET /integrations/recordings/{id}`, which takes a
-  signed `?token=` instead of the key. The local dev key is
-  `local-dev-integration-key`.
+  signed `?token=` instead of a key. Each link is signed with a key derived
+  from the API key of the client it was issued to (CRM links have no `kid`
+  header, WorkPulse's have `kid: workpulse`), so rotating a client's key kills
+  only its links; WorkPulse's also stop when its recording access is turned
+  off. `GET /integrations/agents` returns each agent's `employee_code`
+  (`users.workpulse_employee_id`) and `created_at` (India time);
+  `?employee_code=` finds one agent by code in any case (a malformed code is a
+  422, an unknown one an empty list). The local dev keys are
+  `local-dev-integration-key` and `local-dev-workpulse-key`.
 
 - **Office hours & agent status:** `OFFICE_HOURS` (per-day JSON, Asia/Kolkata,
   Mon–Fri 09:45–18:00, Sat 09:45–15:30, Sun off), `TIMEZONE`,

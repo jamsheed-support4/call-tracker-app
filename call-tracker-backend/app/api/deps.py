@@ -90,23 +90,42 @@ def require_admin(user: models.User = Depends(get_current_user)) -> models.User:
     return user
 
 
-# --- integration API key (server-to-server CRM access, /integrations/*) ---
+# --- integration API keys (server-to-server: CRM and WorkPulse, /integrations/*) ---
 # Completely separate from logins: these routes never look at a bearer token,
 # and no other route looks at X-API-Key.
 integration_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 INTEGRATIONS_DISABLED = "Integration API is not enabled"
 INVALID_API_KEY = "Invalid or missing API key"
+SCOPE_NOT_GRANTED = "This API key may not use this endpoint"
 
 
 def require_integration_key(
     api_key: Optional[str] = Security(integration_key_header),
-) -> None:
-    expected = config.integration_settings.api_key()
-    if expected is None:
+) -> str:
+    """The client whose key was sent (config.INTEGRATION_CRM or
+    INTEGRATION_WORKPULSE). Each route then checks that client's scope
+    (require_integration_scope)."""
+    keys = config.integration_settings.client_keys()
+    if not keys:
         # No key configured: the API is off, not open.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                             detail=INTEGRATIONS_DISABLED)
     # Compared as bytes: compare_digest refuses non-ASCII str (a TypeError, i.e. a 500).
-    if not api_key or not secrets.compare_digest(api_key.encode("utf-8"), expected.encode("utf-8")):
+    # Every key is compared (no early exit).
+    sent = (api_key or "").encode("utf-8")
+    matched = [client for client, key in keys.items()
+               if secrets.compare_digest(sent, key.encode("utf-8"))]
+    if not api_key or not matched:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_API_KEY)
+    return matched[0]  # both keys set to one value: the CRM, which comes first
+
+
+def require_integration_scope(scope: str):
+    """A route dependency: 403 unless the calling client holds `scope`
+    (config.IntegrationSettings.scopes). Returns the client."""
+    def check(client: str = Depends(require_integration_key)) -> str:
+        if scope not in config.integration_settings.scopes(client):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=SCOPE_NOT_GRANTED)
+        return client
+    return check

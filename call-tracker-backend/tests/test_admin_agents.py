@@ -9,7 +9,16 @@ from app.db.session import SessionLocal
 from app.core.security import create_token, verify_password
 from conftest import PASSWORD, add_call, add_device, bearer, legacy_agent_token
 
-AGENT_KEYS = {"id", "name", "email", "role", "is_active", "call_count", "connect_code"}
+AGENT_KEYS = {
+    "id",
+    "name",
+    "email",
+    "role",
+    "is_active",
+    "call_count",
+    "connect_code",
+    "employee_code",
+}
 CODE_RE = re.compile(r"^DIAL-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}-[23456789A-HJKMNP-Z]{4}$")
 SHORT_PW = {"detail": "Password must be at least 8 characters"}
 EMAIL_TAKEN = {"detail": "A user with this email already exists"}
@@ -47,10 +56,66 @@ def test_create_agent_without_password(api, admin):
     assert body["role"] == "agent"
     assert body["is_active"] is True
     assert body["call_count"] == 0
+    assert body["employee_code"] is None  # not sent = standalone agent
     assert CODE_RE.match(body["connect_code"])
     assert user_row(body["id"]).password_hash is None
     # The new code pairs a phone straight away.
     assert api.post("/devices/connect", json={"connect_code": body["connect_code"]}).status_code == 200
+
+
+def test_create_agent_with_employee_code_normalizes_it(api, admin):
+    res = api.post(
+        "/admin/agents",
+        headers=admin.headers,
+        json={
+            "name": "Asha",
+            "email": "asha@example.com",
+            "employee_code": "  osk-ang-0001  ",
+        },
+    )
+
+    assert res.status_code == 200
+    assert res.json()["employee_code"] == "OSK-ANG-0001"
+    assert user_row(res.json()["id"]).workpulse_employee_id == "OSK-ANG-0001"
+
+
+def test_create_agent_rejects_invalid_employee_code(api, admin):
+    for code in ("", "   ", "OSK ANG 0001", "A" * 33):
+        res = api.post(
+            "/admin/agents",
+            headers=admin.headers,
+            json={
+                "name": "Asha",
+                "email": f"{uuid.uuid4()}@example.com",
+                "employee_code": code,
+            },
+        )
+        assert res.status_code == 422
+
+def test_create_agent_rejects_duplicate_employee_code_case_insensitively(
+    api, admin, new_agent
+):
+    first = new_agent()
+
+    db = SessionLocal()
+    try:
+        row = db.get(models.User, first.id)
+        row.workpulse_employee_id = "OSK-ANG-0001"
+        db.commit()
+    finally:
+        db.close()
+
+    res = api.post(
+        "/admin/agents",
+        headers=admin.headers,
+        json={
+            "name": "Another Agent",
+            "email": "another@example.com",
+            "employee_code": "osk-ang-0001",
+        },
+    )
+
+    assert res.status_code == 400
 
 
 def test_create_agent_with_password_stores_it_but_cannot_log_in(api, admin):
@@ -128,8 +193,14 @@ def test_list_agents(api, admin, new_agent):
     body = res.json()
     assert [a["name"] for a in body] == ["Asha", "Binu"]  # by name; admin not listed
     assert body[0] == {
-        "id": asha.id, "name": "Asha", "email": asha.email, "role": "agent",
-        "is_active": True, "call_count": 1, "connect_code": asha.connect_code,
+        "id": asha.id,
+        "name": "Asha",
+        "email": asha.email,
+        "role": "agent",
+        "is_active": True,
+        "call_count": 1,
+        "connect_code": asha.connect_code,
+        "employee_code": None,
     }
     assert body[1]["call_count"] == 3
 
@@ -186,11 +257,180 @@ def test_update_agent(api, admin, new_agent):
     })
     assert res.status_code == 200
     assert res.json() == {
-        "id": a.id, "name": "Asha K", "email": "asha.k@example.com", "role": "agent",
-        "is_active": True, "call_count": 2, "connect_code": a.connect_code,
+        "id": a.id,
+        "name": "Asha K",
+        "email": "asha.k@example.com",
+        "role": "agent",
+        "is_active": True,
+        "call_count": 2,
+        "connect_code": a.connect_code,
+        "employee_code": None,
     }
     assert password_is(a.id, "new-pass-1")
     assert not password_is(a.id, PASSWORD)
+
+def test_update_agent_preserves_employee_code_when_omitted(api, admin, new_agent):
+    a = new_agent()
+
+    db = SessionLocal()
+    try:
+        row = db.get(models.User, a.id)
+        row.workpulse_employee_id = "OSK-ANG-0001"
+        db.commit()
+    finally:
+        db.close()
+
+    res = api.put(
+        f"/admin/agents/{a.id}",
+        headers=admin.headers,
+        json={"name": a.name, "email": a.email},
+    )
+
+    assert res.status_code == 200
+    assert res.json()["employee_code"] == "OSK-ANG-0001"
+    assert user_row(a.id).workpulse_employee_id == "OSK-ANG-0001"
+
+
+def test_update_agent_cannot_clear_employee_code(api, admin, new_agent):
+    a = new_agent()
+
+    db = SessionLocal()
+    try:
+        row = db.get(models.User, a.id)
+        row.workpulse_employee_id = "OSK-ANG-0001"
+        db.commit()
+    finally:
+        db.close()
+
+    res = api.put(
+        f"/admin/agents/{a.id}",
+        headers=admin.headers,
+        json={"name": a.name, "email": a.email, "employee_code": None},
+    )
+
+    assert res.status_code == 400
+    assert user_row(a.id).workpulse_employee_id == "OSK-ANG-0001"
+
+
+def test_update_agent_cannot_change_employee_code(api, admin, new_agent):
+    a = new_agent()
+
+    db = SessionLocal()
+    try:
+        row = db.get(models.User, a.id)
+        row.workpulse_employee_id = "OSK-ANG-0001"
+        db.commit()
+    finally:
+        db.close()
+
+    res = api.put(
+        f"/admin/agents/{a.id}",
+        headers=admin.headers,
+        json={
+            "name": a.name,
+            "email": a.email,
+            "employee_code": "OSK-ANG-0002",
+        },
+    )
+
+    assert res.status_code == 400
+    assert user_row(a.id).workpulse_employee_id == "OSK-ANG-0001"
+
+
+def test_update_agent_can_assign_employee_code_once(api, admin, new_agent):
+    a = new_agent()
+
+    res = api.put(
+        f"/admin/agents/{a.id}",
+        headers=admin.headers,
+        json={
+            "name": a.name,
+            "email": a.email,
+            "employee_code": "  osk-ang-0001  ",
+        },
+    )
+
+    assert res.status_code == 200
+    assert res.json()["employee_code"] == "OSK-ANG-0001"
+    assert user_row(a.id).workpulse_employee_id == "OSK-ANG-0001"
+
+
+EMPLOYEE_CODE_TAKEN = {"detail": "This employee code is already assigned to another agent"}
+EMPLOYEE_CODE_IMMUTABLE = {"detail": "An assigned employee code cannot be changed or cleared"}
+
+
+def put_agent(api, admin, a, **extra):
+    """PUT /admin/agents/{id} with the agent's current name/email plus extra fields."""
+    return api.put(f"/admin/agents/{a.id}", headers=admin.headers,
+                   json={"name": a.name, "email": a.email, **extra})
+
+
+def test_update_assigning_another_agents_code_is_400_in_any_case(api, admin, new_agent):
+    taken, a = new_agent(), new_agent()
+    assert put_agent(api, admin, taken, employee_code="OSK-ANG-0001").status_code == 200
+    for code in ("OSK-ANG-0001", "osk-ang-0001", "  Osk-Ang-0001 "):
+        res = put_agent(api, admin, a, employee_code=code)
+        assert (res.status_code, res.json()) == (400, EMPLOYEE_CODE_TAKEN)
+    assert user_row(a.id).workpulse_employee_id is None
+
+
+def test_update_resending_own_code_in_any_case_keeps_it(api, admin, new_agent):
+    a = new_agent()
+    assert put_agent(api, admin, a, employee_code="OSK-ANG-0001").status_code == 200
+    for code in ("OSK-ANG-0001", " osk-ang-0001 "):
+        res = put_agent(api, admin, a, employee_code=code)
+        assert res.status_code == 200
+        assert res.json()["employee_code"] == "OSK-ANG-0001"
+
+
+def test_update_changing_or_clearing_a_code_explains_why(api, admin, new_agent):
+    a = new_agent()
+    assert put_agent(api, admin, a, employee_code="OSK-ANG-0001").status_code == 200
+    for code in ("OSK-ANG-0002", None):
+        res = put_agent(api, admin, a, employee_code=code)
+        assert (res.status_code, res.json()) == (400, EMPLOYEE_CODE_IMMUTABLE)
+    assert user_row(a.id).workpulse_employee_id == "OSK-ANG-0001"
+
+
+@pytest.mark.parametrize("code", ["", "   ", "OSK ANG 0001", "OSK/ANG", "ÖSK-1", "A" * 33, 1234])
+def test_update_rejects_invalid_employee_code(api, admin, new_agent, code):
+    a = new_agent()
+    res = put_agent(api, admin, a, employee_code=code)
+    assert res.status_code == 422
+    assert user_row(a.id).workpulse_employee_id is None
+
+
+def test_employee_code_32_characters_is_the_limit(api, admin, new_agent):
+    res = api.post("/admin/agents", headers=admin.headers,
+                   json={"name": "Long", "email": "long@example.com", "employee_code": "a" * 32})
+    assert (res.status_code, res.json()["employee_code"]) == (200, "A" * 32)
+    res = put_agent(api, admin, new_agent(), employee_code="b" * 32)
+    assert (res.status_code, res.json()["employee_code"]) == (200, "B" * 32)
+    assert put_agent(api, admin, new_agent(), employee_code="c" * 33).status_code == 422
+
+
+def test_invalid_employee_code_messages(api, admin):
+    cases = {
+        "   ": "Value error, Employee code must not be blank",
+        "A" * 33: "Value error, Employee code must not exceed 32 characters",
+        "OSK ANG": "Value error, Employee code may only contain letters, numbers, dots, "
+                   "underscores and hyphens",
+    }
+    for code, msg in cases.items():
+        res = api.post("/admin/agents", headers=admin.headers,
+                       json={"name": "X", "email": f"{uuid.uuid4()}@example.com", "employee_code": code})
+        assert res.status_code == 422
+        assert [e["msg"] for e in res.json()["detail"]] == [msg]
+
+
+def test_standalone_agent_stays_unmapped(api, admin, new_agent):
+    a = new_agent()
+    for extra in ({}, {"employee_code": None}, {"is_active": False}, {"is_active": True}):
+        res = put_agent(api, admin, a, **extra)
+        assert (res.status_code, res.json()["employee_code"]) == (200, None)
+    res = api.post(f"/admin/agents/{a.id}/regenerate-code", headers=admin.headers)
+    assert (res.status_code, res.json()["employee_code"]) == (200, None)
+    assert user_row(a.id).workpulse_employee_id is None
 
 
 def test_update_blank_or_missing_password_keeps_it(api, admin, make_user):
@@ -298,8 +538,10 @@ def test_regenerate_code(api, admin, new_agent):
     body = res.json()
     assert set(body) == AGENT_KEYS
     assert body["connect_code"] != a.connect_code and CODE_RE.match(body["connect_code"])
-    assert {k: body[k] for k in ("id", "name", "email", "role", "is_active", "call_count")} == {
+    assert {k: body[k] for k in ("id", "name", "email", "role", "is_active", "call_count",
+                                 "employee_code")} == {
         "id": a.id, "name": "Asha", "email": a.email, "role": "agent", "is_active": True, "call_count": 1,
+        "employee_code": None,
     }
     assert user_row(a.id).connect_code == body["connect_code"]
 
