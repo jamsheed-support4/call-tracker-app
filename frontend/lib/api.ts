@@ -277,8 +277,25 @@ export type Agent = {
   role: string;
   is_active: boolean;
   call_count: number;
-  connect_code: string | null; // the code the agent types on their phone to pair it
+  connect_code: string | null;
+  employee_code: string | null;
 };
+
+// Readable text for a failed request's JSON body. FastAPI sends {detail: "message"}
+// for our own 4xx errors and {detail: [{msg, loc, ...}, ...]} for a 422 validation
+// error; anything else gets the fallback. Never returns "[object Object]".
+export function apiErrorMessage(data: unknown, fallback: string): string {
+  const detail = (data as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => (item as { msg?: unknown } | null)?.msg)
+      .filter((msg): msg is string => typeof msg === "string" && msg.trim() !== "")
+      .map((msg) => msg.replace(/^Value error, /, ""));
+    if (messages.length) return [...new Set(messages)].join("; ");
+  }
+  return fallback;
+}
 
 export async function getAgents(): Promise<Agent[]> {
   const res = await apiFetch(`/admin/agents`);
@@ -287,23 +304,43 @@ export async function getAgents(): Promise<Agent[]> {
 }
 
 // password is optional — agents normally pair their phone with their connect code.
-export async function createAgent(name: string, email: string, password?: string): Promise<Agent> {
+export async function createAgent(
+  name: string,
+  email: string,
+  password?: string,
+  employeeCode?: string
+): Promise<Agent> {
+  const body = {
+    name,
+    email,
+    ...(password ? { password } : {}),
+    ...(employeeCode ? { employee_code: employeeCode } : {}),
+  };
+
   const res = await apiFetch(`/admin/agents`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(password ? { name, email, password } : { name, email }),
+    body: JSON.stringify(body),
   });
+
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.detail || "Failed to create agent");
+    throw new Error(apiErrorMessage(data, "Failed to create agent"));
   }
+
   return res.json();
 }
 
 // password blank/omitted = keep current; is_active omitted = keep current
 export async function updateAgent(
   id: string,
-  data: { name: string; email: string; password?: string; is_active?: boolean }
+  data: {
+    name: string;
+    email: string;
+    password?: string;
+    is_active?: boolean;
+    employee_code?: string | null;
+  }
 ): Promise<Agent> {
   const res = await apiFetch(`/admin/agents/${id}`, {
     method: "PUT",
@@ -312,7 +349,7 @@ export async function updateAgent(
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || "Failed to update agent");
+    throw new Error(apiErrorMessage(body, "Failed to update agent"));
   }
   return res.json();
 }
@@ -336,7 +373,7 @@ export async function regenerateConnectCode(id: string): Promise<Agent> {
   const res = await apiFetch(`/admin/agents/${id}/regenerate-code`, { method: "POST" });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || "Failed to regenerate connect code");
+    throw new Error(apiErrorMessage(body, "Failed to regenerate connect code"));
   }
   return res.json();
 }
@@ -345,7 +382,7 @@ export async function deleteAgent(id: string): Promise<void> {
   const res = await apiFetch(`/admin/agents/${id}`, { method: "DELETE" });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || "Failed to delete agent");
+    throw new Error(apiErrorMessage(body, "Failed to delete agent"));
   }
 }
 
