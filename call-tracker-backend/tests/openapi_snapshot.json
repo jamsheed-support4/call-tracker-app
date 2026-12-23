@@ -2074,6 +2074,11 @@
         "name": "X-Internal-Job-Token",
         "type": "apiKey"
       },
+      "IntegrationAPIKey": {
+        "in": "header",
+        "name": "X-API-Key",
+        "type": "apiKey"
+      },
       "OAuth2PasswordBearer": {
         "flows": {
           "password": {
@@ -3456,7 +3461,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "IntegrationAPIKey": []
           }
         ],
         "summary": "List Agents",
@@ -3636,7 +3641,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "IntegrationAPIKey": []
           }
         ],
         "summary": "List Calls",
@@ -3683,7 +3688,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "IntegrationAPIKey": []
           }
         ],
         "summary": "Get Call",
@@ -3730,7 +3735,7 @@
         },
         "security": [
           {
-            "APIKeyHeader": []
+            "IntegrationAPIKey": []
           }
         ],
         "summary": "Recording Url",

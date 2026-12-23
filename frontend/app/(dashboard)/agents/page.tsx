@@ -259,7 +259,7 @@ export default function AgentsPage() {
               />
             </Field>
 
-            <Field label="WorkPulse Employee Code (optional)">
+            <Field label="WorkPulse Employee Code">
               <EmployeeCodeInput value={employeeCode} onChange={setEmployeeCode} />
             </Field>
 

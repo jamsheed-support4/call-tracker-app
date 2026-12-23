@@ -48,6 +48,12 @@ def both_keys(monkeypatch):
     _set_keys(monkeypatch, crm=KEY, workpulse=WP_KEY)
 
 
+def _map_to_workpulse(agent, code="OSK-ANG-0001"):
+    """Give `agent` a WorkPulse employee code. WorkPulse's key sees only agents
+    with a code and their calls; the CRM's sees every agent (codes are optional)."""
+    _update_user(agent.id, workpulse_employee_id=code)
+
+
 def calls(api, **params):
     res = api.get("/integrations/calls", headers=H, params=params)
     assert res.status_code == 200, res.text
@@ -111,6 +117,7 @@ def test_api_key_does_not_work_on_other_routes(api, key, path):
 # ---------- auth: one key per client (CRM, WorkPulse) ----------
 
 def test_both_clients_get_the_same_data(api, both_keys, agent):
+    _map_to_workpulse(agent)  # unmapped agents are the CRM's only (tests below)
     add_call(agent)
     for path in ("/integrations/agents", "/integrations/calls"):
         crm, workpulse = api.get(path, headers=H), api.get(path, headers=WP)
@@ -127,6 +134,7 @@ def test_crm_key_alone_works_as_before(api, key, agent):
 
 def test_workpulse_key_alone_works(api, monkeypatch, agent):
     _set_keys(monkeypatch, workpulse=WP_KEY)
+    _map_to_workpulse(agent)
     add_call(agent)
     assert [a["id"] for a in agents(api, headers=WP)] == [agent.id]
     assert api.get("/integrations/calls", headers=WP).json()["total"] == 1
@@ -189,6 +197,7 @@ def test_workpulse_recording_access_is_off_unless_set(monkeypatch):
 
 
 def test_workpulse_reads_agents_and_calls_with_contact_details(api, both_keys, agent):
+    _map_to_workpulse(agent)
     cid = add_call(agent, number="09876543210", contact_name="Ravi")
     assert [a["id"] for a in agents(api, headers=WP)] == [agent.id]
     listed = api.get("/integrations/calls", headers=WP, params={"agent_ids": agent.id})
@@ -218,6 +227,78 @@ def test_crm_reads_everything_whatever_workpulse_may(api, monkeypatch, agent, fa
         assert api.get(path, headers=H).status_code == 200, path
 
 
+# ---------- WorkPulse sees only agents with an employee code ----------
+
+@pytest.fixture
+def mapped_and_unmapped(new_agent):
+    """Asha (employee code, 3 calls) and Binu (no code, 2 calls)."""
+    asha, binu = new_agent(name="Asha"), new_agent(name="Binu")
+    _map_to_workpulse(asha)
+    return SimpleNamespace(
+        asha=asha, binu=binu,
+        asha_calls=[add_call(asha) for _ in range(3)],
+        binu_calls=[add_call(binu) for _ in range(2)],
+    )
+
+
+def test_workpulse_lists_only_mapped_agents(api, both_keys, mapped_and_unmapped):
+    m = mapped_and_unmapped
+    assert [a["id"] for a in agents(api, headers=WP)] == [m.asha.id]
+    assert agents(api, headers=WP, employee_code="OSK-ANG-0001")[0]["id"] == m.asha.id
+    # The CRM still sees every agent: a code is optional.
+    assert {a["id"] for a in agents(api)} == {m.asha.id, m.binu.id}
+
+
+def test_workpulse_pages_and_total_use_the_same_filter(api, both_keys, mapped_and_unmapped):
+    """Paging through WorkPulse's view gives exactly the mapped agent's calls,
+    and total counts only those, on every page."""
+    m = mapped_and_unmapped
+    pages = [api.get("/integrations/calls", headers=WP, params={"page": p, "page_size": 2}).json()
+             for p in (1, 2, 3)]
+    assert [p["total"] for p in pages] == [3, 3, 3]
+    assert [len(p["items"]) for p in pages] == [2, 1, 0]
+    assert sorted(cid for p in pages for cid in ids(p)) == sorted(m.asha_calls)
+    assert calls(api)["total"] == 5  # the CRM: every call
+
+
+def test_workpulse_cannot_ask_for_an_unmapped_agents_calls(api, both_keys, mapped_and_unmapped):
+    m = mapped_and_unmapped
+
+    def wp(**params):
+        res = api.get("/integrations/calls", headers=WP, params=params)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    only_binu = wp(agent_ids=m.binu.id)
+    assert (only_binu["items"], only_binu["total"]) == ([], 0)
+    both = wp(agent_ids=f"{m.binu.id},{m.asha.id}")
+    assert (sorted(ids(both)), both["total"]) == (sorted(m.asha_calls), 3)
+    assert calls(api, agent_ids=m.binu.id)["total"] == 2  # the CRM's filter is unchanged
+
+
+def test_workpulse_gets_404_for_an_unmapped_agents_call(api, monkeypatch, mapped_and_unmapped,
+                                                        fake_storage):
+    """The same 404 as an unknown call, so nothing about it is revealed."""
+    _set_keys(monkeypatch, crm=KEY, workpulse=WP_KEY, workpulse_recordings=True)
+    m = mapped_and_unmapped
+    hidden = _recorded_call(m.binu, fake_storage)
+    shown = _recorded_call(m.asha, fake_storage)
+    for path in ("/integrations/calls/{}", "/integrations/calls/{}/recording-url"):
+        res = api.get(path.format(hidden), headers=WP)
+        assert (res.status_code, res.json()) == (404, {"detail": "Call not found"}), path
+        assert api.get(path.format(hidden), headers=H).status_code == 200, path  # the CRM may
+        assert api.get(path.format(shown), headers=WP).status_code == 200, path
+
+
+def test_workpulse_sees_nothing_when_no_agent_is_mapped(api, both_keys, agent):
+    """No agent with a code means no calls, never every call."""
+    add_call(agent)
+    assert agents(api, headers=WP) == []
+    body = api.get("/integrations/calls", headers=WP).json()
+    assert (body["items"], body["total"]) == ([], 0)
+    assert calls(api)["total"] == 1
+
+
 def test_every_integration_route_requires_a_scope(api, monkeypatch):
     """A client holding no scope gets 403 on every key-protected route, so no
     route (one added later included) can skip the scope check."""
@@ -229,6 +310,26 @@ def test_every_integration_route_requires_a_scope(api, monkeypatch):
         for method in route.methods:
             res = api.request(method, route.path.replace("{call_id}", CALL_A), headers=WP)
             assert res.status_code == 403, (method, route.path)
+
+
+def test_openapi_documents_x_api_key_on_every_key_protected_route(api):
+    """/openapi.json tells clients to send X-API-Key on every key-protected
+    route. It once said X-Internal-Job-Token: both headers had FastAPI's
+    default scheme name, so one replaced the other in the spec."""
+    spec = api.get("/openapi.json").json()
+    schemes = spec["components"]["securitySchemes"]
+    routes = integration_routes.router.routes
+    assert routes
+    for route in routes:
+        for method in route.methods:
+            security = spec["paths"][route.path][method.lower()]["security"]
+            documented = [schemes[name] for requirement in security for name in requirement]
+            assert documented == [{"type": "apiKey", "in": "header", "name": "X-API-Key"}], (
+                method, route.path)
+    # The job trigger still documents its own header.
+    jobs = spec["paths"]["/internal/jobs/status-check"]["post"]["security"]
+    assert [schemes[name]["name"] for requirement in jobs for name in requirement] == [
+        "X-Internal-Job-Token"]
 
 
 # ---------- agents ----------
@@ -653,6 +754,7 @@ def test_workpulse_recording_link_needs_only_its_own_key(api, monkeypatch, agent
     """Storage that can't presign: the fallback link is signed for WorkPulse,
     so it is issued, and plays, with no CRM key configured at all."""
     _set_keys(monkeypatch, workpulse=WP_KEY, workpulse_recordings=True)
+    _map_to_workpulse(agent)
     cid = _recorded_call(agent, fake_storage)
     res = api.get(f"/integrations/calls/{cid}/recording-url", headers=WP)
     assert res.status_code == 200, res.text
@@ -666,6 +768,7 @@ def test_workpulse_recording_link_needs_only_its_own_key(api, monkeypatch, agent
 def test_workpulse_gets_presigned_urls_with_only_its_own_key(api, monkeypatch, agent, fake_storage):
     from app import storage
     _set_keys(monkeypatch, workpulse=WP_KEY, workpulse_recordings=True)
+    _map_to_workpulse(agent)
     cid = _recorded_call(agent, fake_storage)
     monkeypatch.setattr(storage, "get_storage", lambda: PresigningStorage(fake_storage))
     res = api.get(f"/integrations/calls/{cid}/recording-url", headers=WP)

@@ -93,7 +93,10 @@ def require_admin(user: models.User = Depends(get_current_user)) -> models.User:
 # --- integration API keys (server-to-server: CRM and WorkPulse, /integrations/*) ---
 # Completely separate from logins: these routes never look at a bearer token,
 # and no other route looks at X-API-Key.
-integration_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+# Its own OpenAPI scheme name: with the default ("APIKeyHeader"), shared with
+# internal_jobs' X-Internal-Job-Token header, the spec documented that header here.
+integration_key_header = APIKeyHeader(
+    name="X-API-Key", scheme_name="IntegrationAPIKey", auto_error=False)
 
 INTEGRATIONS_DISABLED = "Integration API is not enabled"
 INVALID_API_KEY = "Invalid or missing API key"
